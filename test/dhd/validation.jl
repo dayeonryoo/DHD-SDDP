@@ -79,6 +79,27 @@ function _all_paths(Ω, T)
     return vec([collect(enumerate(ω)) for ω in Iterators.product(fill(Ω, T)...)])
 end
 
+"Every path of the acyclic graph of `model`, as `(node, noise)` pairs."
+function _all_paths(model::SDDP.PolicyGraph{T}) where {T}
+    paths = Vector{Tuple{T,Any}}[]
+    function visit(children, path)
+        for child in children
+            node = model[child.term]
+            for noise in node.noise_terms
+                next_path = vcat(path, [(child.term, noise.term)])
+                if isempty(node.children)
+                    push!(paths, next_path)
+                else
+                    visit(node.children, next_path)
+                end
+            end
+        end
+        return
+    end
+    visit(model.root_children, Tuple{T,Any}[])
+    return paths
+end
+
 function test_simple_hydro()
     exact = _validate(
         () -> Hydro.simple_hydro_dhd(),
@@ -519,6 +540,147 @@ function test_portfolio_exp_continue_from_cut_file()
     end
     # Training starts from the loaded cuts, not from scratch.
     @test new_log[1].bound >= loaded_bound * (1 - 1e-6)
+    return
+end
+
+function test_portfolio_markov_tauchen_hussey()
+    T, N = 4, 5
+    y0, μ = Portfolio.RATE_Y0, Portfolio.RATE_MU
+    a, σ = Portfolio.RATE_A, Portfolio.RATE_SIGMA
+    Y, transitions = Portfolio.tauchen_hussey(T, N)
+    _, λ = Portfolio.gausshermite(N)
+    w = λ ./ sqrt(π)
+    @test length(Y) == length(transitions) == T
+    @test Y[1] == [y0]
+    # Rows sum to one, and the first move from y0 has the GH weights.
+    @test all(sum(P; dims = 2) ≈ ones(size(P, 1)) for P in transitions)
+    @test vec(transitions[2]) ≈ w rtol = 1e-12
+    # The weighted nodes have the mean and variance of the marginal of y.
+    for t in 2:T
+        m = μ + a^(t - 1) * (y0 - μ)
+        v = σ^2 * (1 - a^(2 * (t - 1))) / (1 - a^2)
+        @test sum(w .* Y[t]) ≈ m rtol = 1e-12
+        @test sum(w .* (Y[t] .- m) .^ 2) ≈ v rtol = 1e-10
+    end
+    # With many nodes, the conditional mean is that of the AR(1).
+    Y, transitions = Portfolio.tauchen_hussey(3, 21)
+    for j in (6, 11, 16)
+        @test sum(transitions[3][j, :] .* Y[3]) ≈ μ + a * (Y[2][j] - μ) rtol = 1e-8
+    end
+    # With a = 0, y is i.i.d. and every row is the weights.
+    _, transitions = Portfolio.tauchen_hussey(T, N; a = 0.0)
+    @test all(P[j, :] ≈ w for P in transitions[2:end] for j in 1:size(P, 1))
+    # With one node, the rate path is the deterministic mean.
+    Y, transitions = Portfolio.tauchen_hussey(T, 1)
+    @test only.(Y) ≈ [μ + a^(t - 1) * (y0 - μ) for t in 1:T]
+    @test all(only(P) == 1.0 for P in transitions)
+    return
+end
+
+function test_portfolio_markov_deterministic_rate()
+    # With one rate node per stage, the optimum has a closed form for any T.
+    T, M = 3, 5
+    returns = Portfolio.gbm_returns(M)
+    rates = Portfolio.tauchen_hussey(T, 1)
+    A = [Portfolio.money_growth(only(y)) for y in first(rates)]
+    for w in (0.0, 0.5)
+        exact = Portfolio.optimum_with_deterministic_rate(A, returns...; w)
+        kwargs = (; T, M, rates, returns, w, tangents = nothing, optimizer = Clarabel.Optimizer)
+        for build in (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
+            @test _exact(build(; kwargs...); optimizer = Clarabel.Optimizer) ≈ exact rtol = 1e-6
+        end
+    end
+    return
+end
+
+function test_portfolio_markov_last_node()
+    # At the last stage, the joint subproblem has no cuts, and its value depends on the rate.
+    T, N, M = 3, 3, 5
+    Ω, P = Portfolio.gbm_returns(M)
+    rates = Portfolio.tauchen_hussey(T, N)
+    model = Portfolio.portfolio_markov_dhd(;
+        T, N, M, rates, returns = (Ω, P),
+        tangents = nothing, optimizer = Clarabel.Optimizer,
+    )
+    ρ = Portfolio.RHO
+    holdings = Float64[]
+    for j in 1:N
+        A = Portfolio.money_growth(rates[1][T][j])
+        # One period with excess returns 1 + R - A.
+        c, U = Portfolio.one_period_optimum([1 .+ R .- A for R in Ω], P)
+        for X in -1.0:0.5:1.0
+            joint = SDDP.solve_joint_subproblem(
+                model,
+                model[(T, j)],
+                Dict(:x => X);
+                duality_handler = SDDP.ContinuousConicDuality(),
+            )
+            v = c * exp(-ρ * A * X) / ρ
+            @test joint.objective ≈ v rtol = 1e-6
+            @test only(values(joint.here_and_now)) ≈ only(U) rtol = 1e-3
+            @test joint.duals[:x] ≈ -ρ * A * v rtol = 1e-4
+        end
+        push!(holdings, only(U))
+    end
+    # A higher rate leaves a smaller excess return, so less is held in the stock.
+    @test issorted(holdings; rev = true)
+    return
+end
+
+function test_portfolio_markov_two_periods()
+    T, N, M = 2, 3, 5
+    returns = Portfolio.gbm_returns(M)
+    rates = Portfolio.tauchen_hussey(T, N)
+    kwargs = (; T, M, rates, returns, tangents = nothing, optimizer = Clarabel.Optimizer)
+    for w in (0.0, 0.5)
+        exact, _ = Portfolio.two_period_optimum(rates, returns; w)
+        for build in (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
+            @test _exact(build(; kwargs..., w); optimizer = Clarabel.Optimizer) ≈ exact rtol = 1e-6
+        end
+    end
+    # Training on every path finds the optimum and its first holding.
+    exact, U = Portfolio.two_period_optimum(rates, returns)
+    model = Portfolio.portfolio_markov_dhd(; kwargs...)
+    paths = _all_paths(model)
+    SDDP.train(
+        model;
+        iteration_limit = 3 * length(paths),
+        print_level = 0,
+        sampling_scheme = SDDP.Historical(paths),
+    )
+    @test SDDP.calculate_bound(model) ≈ exact rtol = 1e-6
+    joint = SDDP.solve_joint_subproblem(
+        model,
+        model[(1, 1)],
+        Dict(:x => Portfolio.WEALTH_0);
+        duality_handler = nothing,
+    )
+    @test only(values(joint.here_and_now)) ≈ only(U) rtol = 1e-3
+    return
+end
+
+function test_portfolio_markov_lp()
+    T, N, M = 3, 3, 3
+    _validate(
+        () -> Portfolio.portfolio_markov_dhd(; T, N, M),
+        () -> Portfolio.portfolio_markov_split(; T, N, M);
+        iteration_limit = 500,
+    )
+    return
+end
+
+function test_portfolio_markov_exp()
+    T, N, M = 2, 3, 3
+    kwargs = (; T, N, M, tangents = nothing, optimizer = Clarabel.Optimizer)
+    # Forward pass goes through every path for better accuracy.
+    paths = _all_paths(Portfolio.portfolio_markov_dhd(; kwargs...))
+    _validate(
+        () -> Portfolio.portfolio_markov_dhd(; kwargs...),
+        () -> Portfolio.portfolio_markov_split(; kwargs...);
+        iteration_limit = 5 * length(paths),
+        optimizer = Clarabel.Optimizer,
+        sampling_scheme = SDDP.Historical(paths),
+    )
     return
 end
 

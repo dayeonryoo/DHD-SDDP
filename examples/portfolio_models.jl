@@ -203,3 +203,191 @@ function portfolio_dh_aug(;
         return
     end
 end
+
+# ===========================================================================
+# Markovian short rate
+# ===========================================================================
+# A money market account whose log short rate y = log r follows the AR(1)
+#   y_{t+1} = μ + a (y_t - μ) + σ ε_{t+1},
+# and stocks as above (GBM). With u the amounts held in the stocks, wealth
+# moves as x' = A (x - ∑u) + ∑(1 + R) u, where A = exp(r Δt) is known when
+# u is committed. Node (t, j) of the Markovian policy graph is time t - 1
+# at the j-th rate node.
+
+const RATE_Y0 = log(0.02)    # initial log short rate
+const RATE_MU = log(0.03)    # long-run mean of the log short rate
+const RATE_A = 0.9           # persistence of the log short rate per period
+const RATE_SIGMA = 0.1       # volatility of the log short rate per period
+
+"Density of N(m, v) at y."
+normal_pdf(y, m, v) = exp(-(y - m)^2 / (2 * v)) / sqrt(2 * π * v)
+
+"Tauchen-Hussey nodes of the log short rate at stage and the transition matrices between them."
+function tauchen_hussey(
+    T::Int,
+    N::Int;
+    y0::Float64 = RATE_Y0,
+    μ::Float64 = RATE_MU,
+    a::Float64 = RATE_A,
+    σ::Float64 = RATE_SIGMA,
+)
+    z, λ = gausshermite(N) # GH nodes for standard normal.
+    w = λ ./ sqrt(π) # Rescaled GH weights for N(m, v).
+    Y = [[y0]] # Y[t] holds the nodes at time t - 1.
+    transitions = [ones(1, 1)]
+    m, v = y0, 0.0
+    for t in 1:T-1
+        m, v = μ + a * (m - μ), σ^2 + a^2 * v
+        y = m .+ sqrt(2 * v) .* z
+        P̃ = [
+            normal_pdf(y[i], μ + a * (Y[t][j] - μ), σ^2) /
+            normal_pdf(y[i], m, v) * w[i]
+            for j in eachindex(Y[t]), i in 1:N
+        ]
+        push!(transitions, P̃ ./ sum(P̃; dims = 2))
+        push!(Y, y)
+    end
+    return Y, transitions
+end
+
+"Growth factor exp(r Δt) of the money market account at log short rate y."
+money_growth(y::Float64; Δt::Float64 = DT) = exp(exp(y) * Δt)
+
+"Add the wealth equation x' = A (x - Σu) + Σ(1 + R) u, with R set by `parameterize`."
+function _markov_wealth!(sp, x, u, A, Ω, P)
+    @constraint(sp, wealth, x.out == A * x.in + sum(u))
+    SDDP.parameterize(sp, Ω, P) do R
+        for i in eachindex(u)
+            # x.out - A x.in - Σ_i (1 + R_i - A) u_i = 0.
+            set_normalized_coefficient(wealth, u[i], -(1 + R[i] - A))
+        end
+        return
+    end
+    return
+end
+
+"DHD model in which node (t, j) commits the stock holdings u at rate node j, before the stock return is seen."
+function portfolio_markov_dhd(;
+    T::Int = 3,
+    N::Int = 3,
+    M::Int = 3,
+    rates = tauchen_hussey(T, N),
+    returns = gbm_returns(M),
+    ρ::Float64 = RHO,
+    w::Float64 = WEALTH_0,
+    tangents::Union{Nothing,Vector{Float64}} = TANGENTS,
+    optimizer = HiGHS.Optimizer,
+)
+    Y, transitions = rates
+    Ω, P = returns
+    J = length(first(Ω))
+    return SDDP.MarkovianPolicyGraph(;
+        transition_matrices = transitions,
+        sense = :Min,
+        lower_bound = 0.0,
+        optimizer,
+    ) do sp, node
+        t, j = node
+        @variable(sp, x, SDDP.State, initial_value = w)
+        @variable(sp, -U_MAX <= u[1:J] <= U_MAX, SDDP.HereAndNow)
+        _markov_wealth!(sp, x, u, money_growth(Y[t][j]), Ω, P)
+        if t == length(Y)
+            _terminal_cost!(sp, x, ρ, tangents)
+        else
+            @stageobjective(sp, 0.0)
+        end
+        return
+    end
+end
+
+"Equivalent HD model with a commit node and a recourse node per Markov node."
+function portfolio_markov_split(;
+    T::Int = 3,
+    N::Int = 3,
+    M::Int = 3,
+    rates = tauchen_hussey(T, N),
+    returns = gbm_returns(M),
+    ρ::Float64 = RHO,
+    w::Float64 = WEALTH_0,
+    tangents::Union{Nothing,Vector{Float64}} = TANGENTS,
+    optimizer = HiGHS.Optimizer,
+)
+    Y, transitions = rates
+    Ω, P = returns
+    J = length(first(Ω))
+    graph = SDDP.Graph((0, 0, :root))
+    for t in eachindex(Y), j in eachindex(Y[t]), step in (:commit, :return)
+        SDDP.add_node(graph, (t, j, step))
+    end
+    SDDP.add_edge(graph, (0, 0, :root) => (1, 1, :commit), 1.0)
+    for t in eachindex(Y), j in eachindex(Y[t])
+        SDDP.add_edge(graph, (t, j, :commit) => (t, j, :return), 1.0)
+        if t < length(Y)
+            for i in eachindex(Y[t+1])
+                SDDP.add_edge(
+                    graph,
+                    (t, j, :return) => (t + 1, i, :commit),
+                    transitions[t+1][j, i],
+                )
+            end
+        end
+    end
+    return SDDP.PolicyGraph(
+        graph;
+        sense = :Min,
+        lower_bound = 0.0,
+        optimizer,
+    ) do sp, node
+        t, j, step = node
+        @variable(sp, x, SDDP.State, initial_value = w)
+        @variable(sp, -U_MAX <= u[1:J] <= U_MAX, SDDP.State, initial_value = 0.0)
+        if step == :commit
+            @constraint(sp, x.out == x.in)
+            @stageobjective(sp, 0.0)
+        else
+            _markov_wealth!(sp, x, [u[i].in for i in 1:J], money_growth(Y[t][j]), Ω, P)
+            if t == length(Y)
+                _terminal_cost!(sp, x, ρ, tangents)
+            else
+                @stageobjective(sp, 0.0)
+            end
+        end
+        return
+    end
+end
+
+"Optimal value when the rate path is deterministic, with growth factor A[t] in period t."
+function optimum_with_deterministic_rate(
+    A::Vector{Float64},
+    Ω::Vector{Vector{Float64}},
+    P::Vector{Float64};
+    ρ::Float64 = RHO,
+    w::Float64 = WEALTH_0,
+)
+    # c_t = min E[exp(-ρ (1 + R - A_t) ⋅ U)] over U.
+    c = [first(one_period_optimum([1 .+ R .- a for R in Ω], P; ρ)) for a in A]
+    return prod(c) * exp(-ρ * prod(A) * w) / ρ
+end
+
+"Optimal value and first-period holdings of the two-period Markov-rate problem."
+function two_period_optimum(
+    rates,
+    returns;
+    ρ::Float64 = RHO,
+    w::Float64 = WEALTH_0,
+)
+    Y, transitions = rates
+    Ω, P = returns
+    @assert length(Y) == 2
+    A0, A1 = money_growth(only(Y[1])), money_growth.(Y[2])
+    p = transitions[2][1, :]
+    # The second period at rate node i is worth c_i exp(-ρ A1_i x) / ρ.
+    c = [first(one_period_optimum([1 .+ R .- a for R in Ω], P; ρ)) for a in A1]
+    # The first period minimizes a sum of exponentials in u:
+    #   ∑_{k,i} P_k p_i c_i exp(-ρ A1_i (A0 w + (1 + R_k - A0) ⋅ u)) / ρ.
+    pairs = [(k, i) for k in eachindex(Ω) for i in eachindex(A1)]
+    Ω2 = [A1[i] .* (1 .+ Ω[k] .- A0) for (k, i) in pairs]
+    P2 = [P[k] * p[i] * c[i] * exp(-ρ * A1[i] * A0 * w) for (k, i) in pairs]
+    m, U = one_period_optimum(Ω2, P2; ρ)
+    return m  / ρ, U
+end
