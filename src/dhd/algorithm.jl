@@ -87,27 +87,46 @@ function _joint_duals(::Node, handler::AbstractDualityHandler)
     return error("`$(typeof(handler))` is not supported for DHD nodes yet.")
 end
 
-"Solve the joint subproblem of `node` at the incoming `state`."
+"Solve the joint subproblem of `node` at `state`, with the trained child probabilities
+and noise terms unless others are given."
 function solve_joint_subproblem(
     model::PolicyGraph,
     node::Node,
     state::Dict{Symbol,Float64};
     duality_handler::Union{Nothing,AbstractDualityHandler},
+    child_probabilities::Union{Nothing,AbstractVector} = nothing,
+    noise_terms::Union{Nothing,AbstractVector} = nothing,
 )
     _initialize_solver(node; throw_error = false)
-    # Fix x.in.
-    for (name, value) in state
-        JuMP.fix(node.dhd.first_stage[node.states[name].in], value)
+    if child_probabilities !== nothing
+        _set_child_probabilities!(model, node, child_probabilities)
     end
-    _optimize_joint!(model, node; require_dual = duality_handler !== nothing)
-    here_and_now = Dict{JuMP.VariableRef,Float64}(
-        u => JuMP.value(node.dhd.first_stage[u]) for u in node.here_and_now
-    )
-    return (
-        here_and_now = here_and_now,
-        objective = JuMP.objective_value(node.dhd.joint),
-        duals = _joint_duals(node, duality_handler),
-    )
+    if noise_terms !== nothing
+        _reparameterize_recourse_copies!(node, noise_terms)
+    end
+    try
+        # Fix x.in.
+        for (name, value) in state
+            JuMP.fix(node.dhd.first_stage[node.states[name].in], value)
+        end
+        _optimize_joint!(model, node; require_dual = duality_handler !== nothing)
+        here_and_now = Dict{JuMP.VariableRef,Float64}(
+            u => JuMP.value(node.dhd.first_stage[u]) for u in node.here_and_now
+        )
+        return (
+            here_and_now = here_and_now,
+            objective = JuMP.objective_value(node.dhd.joint),
+            duals = _joint_duals(node, duality_handler),
+        )
+    finally
+        if child_probabilities !== nothing
+            _set_child_probabilities!(model, node, node.dhd.link_probabilities)
+        end
+        if noise_terms !== nothing
+            trained = [c.noise.term for c in node.dhd.recourse_copies]
+            _reparameterize_recourse_copies!(node, trained)
+        end
+    end
 end
 
 "Fix the here-and-now variables of the template at the given values."
@@ -181,6 +200,17 @@ function _throw_if_dhd_duality_handler(model::PolicyGraph, duality_handler)
     return
 end
 
+"Error if two nodes with the same children list them in different orders."
+function _throw_if_children_out_of_order(model::PolicyGraph)
+    # Shared multi-cuts go to local cost-to-go i at every such node, so child i must be the same.
+    for (index, others) in get_same_children(model), other in others
+        if [c.term for c in model[index].children] != [c.term for c in model[other].children]
+            error("Nodes $index and $other have the same children in different orders.")
+        end
+    end
+    return
+end
+
 "Error if `train` is given an option that DHD nodes do not support yet."
 function _throw_if_dhd_train_options(
     model::PolicyGraph;
@@ -198,7 +228,7 @@ function _throw_if_dhd_train_options(
     end
     risk_measures = values(to_nodal_form(model, risk_measure))
     supported = [
-        "cut_type" => cut_type == SINGLE_CUT,
+        "cut_type" => cut_type in (SINGLE_CUT, MULTI_CUT),
         "risk_measure" => all(r -> r isa Expectation, risk_measures),
         "root_node_risk_measure" => root_node_risk_measure isa Expectation,
         "forward_pass" => forward_pass isa DefaultForwardPass,
@@ -216,6 +246,9 @@ function _throw_if_dhd_train_options(
     end
     if any(node -> (is_dhd(node) && node.has_integrality), values(model.nodes))
         error("`SDDP.train` does not support integer variables in DHD nodes yet.")
+    end
+    if cut_type == MULTI_CUT
+        _throw_if_children_out_of_order(model)
     end
     return
 end

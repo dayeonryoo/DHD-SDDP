@@ -141,13 +141,70 @@ function test_cut_sense_max()
     return
 end
 
-function test_multi_cut_error()
-    node = _two_stage_model()[1]
+"Add a multi-cut with two children at x' = 3 to `node`."
+function _add_test_multi_cut(node; p = [0.3, 0.7])
     SDDP._add_locals_if_necessary(node, node.bellman_function, 2)
-    V = node.bellman_function.local_thetas[1]
+    SDDP._add_multi_cut(
+        node,
+        Dict(:x => 3.0),
+        p,
+        [10.0, 20.0],
+        [Dict(:x => -2.0), Dict(:x => -1.0)],
+        0.0
+    )
+    return
+end
+
+function test_multi_cut_added_to_local_copies()
+    node = _two_stage_model()[1]
+    _add_test_multi_cut(node)
+    x_out = node.subproblem[:x].out
+    for (i, V) in enumerate(node.bellman_function.local_thetas)
+        cut = only(V.cuts)
+        for (c, row) in zip(node.dhd.recourse_copies, node.dhd.cut_constraints[cut])
+            f = constraint_object(row).func # θ_i - β_i x' ≥ α_i.
+            @test coefficient(f, c.local_thetas[i]) == 1.0
+            @test coefficient(f, c.theta) == 0.0
+            @test coefficient(f, c.variables[x_out]) == -cut.coefficients[:x]
+            @test normalized_rhs(row) == cut.intercept
+        end
+    end
+    for c in node.dhd.recourse_copies
+        @test length(c.local_thetas) == 2
+        @test all(lower_bound.(c.local_thetas) .== 0.0)
+    end
+    return
+end
+
+function test_multicut_link()
+    node = _two_stage_model()[1]
+    _add_test_multi_cut(node)
+    _add_test_multi_cut(node) # The same probabilities add no second link.
+    @test node.dhd.link_probabilities == [0.3, 0.7]
+    for c in node.dhd.recourse_copies
+        f = constraint_object(c.link).func # θ - 0.3 θ_1 - 0.7 θ_2 ≥ 0.
+        @test coefficient(f, c.theta) == 1.0
+        @test coefficient.(f, c.local_thetas) == [-0.3, -0.7]
+        @test normalized_rhs(c.link) == 0.0
+    end
+    return
+end
+
+function test_multi_cut_risk_set_error()
+    node = _two_stage_model()[1]
+    _add_test_multi_cut(node)
     @test_throws(
-        ErrorException("Multi-cut is not supported for DHD nodes."),
-        SDDP._add_cut(V, 10.0, Dict(:x => -2.0), Dict(:x => 3.0), nothing, nothing)
+        ErrorException("DHD nodes support multi-cut only with the expectation."),
+        _add_test_multi_cut(node, p = [0.5, 0.5]),
+    )
+    return
+end
+
+function test_child_probabilities_without_multi_cut_error()
+    model = _two_stage_model()
+    @test_throws(
+        ErrorException("Train with `cut_type = SDDP.MULTI_CUT` to reweight the children."),
+        SDDP._set_child_probabilities!(model, model[1], [1.0]),
     )
     return
 end

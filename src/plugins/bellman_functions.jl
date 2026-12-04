@@ -536,6 +536,7 @@ function _add_multi_cut(
         else
             @constraint(model, bellman_function.global_theta.theta <= cut_expr)
         end
+        _add_link_to_recourse_copies!(node, ξ)
     end
     return
 end
@@ -797,6 +798,7 @@ function read_cuts_from_file(
             else
                 @constraint(node.subproblem, expr <= 0)
             end
+            _add_link_to_recourse_copies!(node, Vector{Float64}(json_cut))
         end
     end
     return

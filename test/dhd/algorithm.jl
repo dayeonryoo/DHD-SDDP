@@ -608,7 +608,6 @@ end
 function test_train_unsupported_options()
     model = _two_stage_hydro()
     for kwargs in [
-        (cut_type = SDDP.MULTI_CUT,),
         (risk_measure = SDDP.AVaR(0.5),),
         (root_node_risk_measure = SDDP.WorstCase(),),
         (forward_pass = SDDP.RevisitingForwardPass(),),
@@ -729,6 +728,101 @@ function test_train_matches_dh_aug()
         @test SDDP.calculate_bound(model) ≈ exact
         @test _policy_cost(model, Ω, 4) ≈ exact
     end
+    return
+end
+
+function test_solve_joint_noise_terms()
+    model = _two_stage_hydro()
+    node, x = model[2], Dict(:x_storage => 6.0)
+    solve(; kwargs...) = SDDP.solve_joint_subproblem(model, node, x; duality_handler = nothing, kwargs...)
+    # No inflow: 3 units of thermal at 20.
+    @test solve(; noise_terms = [0.0, 0.0]).objective ≈ 60
+    # Inflow of 5: hydro covers the demand.
+    @test solve(; noise_terms = [5.0, 5.0]).objective ≈ 0 atol = 1e-6
+    # The trained noise is restored.
+    @test solve().objective ≈ 20
+    @test_throws(
+        ErrorException("Expected 2 noise terms, one per recourse copy, but got 1."),
+        solve(; noise_terms = [0.0]),
+    )
+    return
+end
+
+"Buy u at price 1 at stage 1, or the shortfall to 5 at price c[i] at child i."
+function _two_child_model(; c = [0.5, 2.0])
+    return SDDP.MarkovianPolicyGraph(;
+        transition_matrices = [ones(1, 1), [0.5 0.5]],
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, node
+        t, i = node
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, 0 <= u <= 10, SDDP.HereAndNow)
+        @constraint(sp, x.out == x.in + u)
+        if t == 1
+            @stageobjective(sp, u)
+        else
+            @constraint(sp, x.in + u >= 5)
+            @stageobjective(sp, c[i] * u)
+        end
+    end
+end
+
+function test_train_multi_cut()
+    model = _two_child_model()
+    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    # Average price 1.25 > 1, so buy 5 at stage 1.
+    @test SDDP.calculate_bound(model) ≈ 5
+    node = model[(1, 1)]
+    @test node.dhd.link_probabilities == [0.5, 0.5]
+    @test all(length(c.local_thetas) == 2 for c in node.dhd.recourse_copies)
+    return
+end
+
+function test_solve_joint_child_probabilities()
+    model = _two_child_model()
+    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    node, x = model[(1, 1)], Dict(:x => 0.0)
+    u = node.subproblem[:u]
+    solve(; kwargs...) = SDDP.solve_joint_subproblem(model, node, x; duality_handler = nothing, kwargs...)
+    # Only the cheap child: wait and buy 5 at 0.5.
+    ret = solve(; child_probabilities = [1.0, 0.0])
+    @test ret.objective ≈ 2.5
+    @test ret.here_and_now[u] ≈ 0 atol = 1e-6
+    # The trained probabilities are restored.
+    ret = solve()
+    @test ret.objective ≈ 5
+    @test ret.here_and_now[u] ≈ 5
+    @test_throws(
+        ErrorException("Expected one probability for each of the 2 children."),
+        solve(; child_probabilities = [1.0]),
+    )
+    return
+end
+
+function test_train_multi_cut_children_order_error()
+    graph = SDDP.Graph(0)
+    for i in 1:4
+        SDDP.add_node(graph, i)
+    end
+    SDDP.add_edge(graph, 0 => 1, 0.5)
+    SDDP.add_edge(graph, 0 => 2, 0.5)
+    SDDP.add_edge(graph, 1 => 3, 0.5)
+    SDDP.add_edge(graph, 1 => 4, 0.5)
+    SDDP.add_edge(graph, 2 => 4, 0.5)
+    SDDP.add_edge(graph, 2 => 3, 0.5)
+    model = SDDP.PolicyGraph(graph; lower_bound = 0.0, optimizer = HiGHS.Optimizer) do sp, node
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, 0 <= u <= 1, SDDP.HereAndNow)
+        @constraint(sp, x.out == x.in + u)
+        @stageobjective(sp, u)
+    end
+    @test_throws(
+        ErrorException,
+        SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type = SDDP.MULTI_CUT),
+    )
+    # Single-cut does not depend on the order.
+    SDDP.train(model; iteration_limit = 1, print_level = 0)
     return
 end
 

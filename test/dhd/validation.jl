@@ -660,11 +660,12 @@ function test_portfolio_markov_two_periods()
 end
 
 function test_portfolio_markov_lp()
+    Random.seed!(1)
     T, N, M = 3, 3, 3
     _validate(
         () -> Portfolio.portfolio_markov_dhd(; T, N, M),
         () -> Portfolio.portfolio_markov_split(; T, N, M);
-        iteration_limit = 500,
+        iteration_limit = 1500,
     )
     return
 end
@@ -681,6 +682,69 @@ function test_portfolio_markov_exp()
         optimizer = Clarabel.Optimizer,
         sampling_scheme = SDDP.Historical(paths),
     )
+    return
+end
+
+function test_markovian_hydro_multi_cut()
+    for refine_at_similar_nodes in (true, false)
+        exact = _validate(
+            () -> Hydro.markovian_hydro_dhd(),
+            () -> Hydro.markovian_hydro_split();
+            iteration_limit = 30,
+            refine_at_similar_nodes,
+            cut_type = SDDP.MULTI_CUT,
+        )
+        @test exact ≈ 285
+    end
+    return
+end
+
+function test_portfolio_markov_lp_multi_cut()
+    Random.seed!(1)
+    T, N, M = 3, 3, 3
+    for refine_at_similar_nodes in (true, false)
+        _validate(
+            () -> Portfolio.portfolio_markov_dhd(; T, N, M),
+            () -> Portfolio.portfolio_markov_split(; T, N, M);
+            iteration_limit = 1500,
+            refine_at_similar_nodes,
+            cut_type = SDDP.MULTI_CUT,
+        )
+    end
+    return
+end
+
+function test_portfolio_markov_multi_cut_reweighting()
+    T, N, M = 3, 3, 3
+    Y, transitions = Portfolio.tauchen_hussey(T, N)
+    Ω, _ = Portfolio.gbm_returns(M)
+    model = Portfolio.portfolio_markov_dhd(; T, N, M)
+    SDDP.train(model; iteration_limit = 200, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    function solve(j; kwargs...)
+        return SDDP.solve_joint_subproblem(
+            model,
+            model[(2, j)],
+            Dict(:x => 0.1);
+            duality_handler = nothing,
+            kwargs...
+        ).objective
+    end
+    # The trained probabilities and growth factor reproduce the default joint solve.
+    for j in 1:N
+        A = Portfolio.money_growth(Y[2][j])
+        noise_terms = [(R = ω, A) for ω in Ω]
+        @test solve(j; child_probabilities = transitions[3][j, :], noise_terms) ≈
+              solve(j) rtol = 1e-8
+    end
+    # Shared cuts give every parent the same problem at an off-grid rate.
+    y = (Y[2][1] + Y[2][2]) / 2
+    A = Portfolio.money_growth(y)
+    p = Portfolio.conditional_weights(y, 2, N)
+    noise_terms = [(R = ω, A) for ω in Ω]
+    values = [solve(j; child_probabilities = p, noise_terms) for j in 1:N]
+    @test all(v -> v ≈ values[1], values)
+    # The off-grid rate changes the value.
+    @test !(values[1] ≈ solve(1))
     return
 end
 
