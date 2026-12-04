@@ -222,7 +222,42 @@ const RATE_SIGMA = 0.1       # volatility of the log short rate per period
 "Density of N(m, v) at y."
 normal_pdf(y, m, v) = exp(-(y - m)^2 / (2 * v)) / sqrt(2 * π * v)
 
-"Tauchen-Hussey nodes of the log short rate at stage and the transition matrices between them."
+"Mean and variance of the log short rate at stage t, i.e. at time t - 1."
+function rate_marginal(
+    t::Int;
+    y0::Float64 = RATE_Y0,
+    μ::Float64 = RATE_MU,
+    a::Float64 = RATE_A,
+    σ::Float64 = RATE_SIGMA,
+)
+    m, v = y0, 0.0
+    for _ in 1:t-1
+        m, v = μ + a * (m - μ), σ^2 + a^2 * v
+    end
+    return m, v
+end
+
+"Tauchen-Hussey weights over the N rate nodes of stage t + 1, given the log rate y at stage t."
+function conditional_weights(
+    y::Float64,
+    t::Int,
+    N::Int;
+    y0::Float64 = RATE_Y0,
+    μ::Float64 = RATE_MU,
+    a::Float64 = RATE_A,
+    σ::Float64 = RATE_SIGMA,
+)
+    z, λ = gausshermite(N)
+    m, v = rate_marginal(t + 1; y0, μ, a, σ)
+    nodes = m .+ sqrt(2 * v) .* z
+    p = [
+        normal_pdf(nodes[i], μ + a * (y - μ), σ^2) / normal_pdf(nodes[i], m, v) *
+        λ[i] / sqrt(π) for i in 1:N
+    ]
+    return p ./ sum(p)
+end
+
+"Tauchen-Hussey nodes of the log short rate at each stage and the transition matrices between them."
 function tauchen_hussey(
     T::Int,
     N::Int;
@@ -231,21 +266,14 @@ function tauchen_hussey(
     a::Float64 = RATE_A,
     σ::Float64 = RATE_SIGMA,
 )
-    z, λ = gausshermite(N) # GH nodes for standard normal.
-    w = λ ./ sqrt(π) # Rescaled GH weights for N(m, v).
+    z, _ = gausshermite(N)
     Y = [[y0]] # Y[t] holds the nodes at time t - 1.
     transitions = [ones(1, 1)]
-    m, v = y0, 0.0
     for t in 1:T-1
-        m, v = μ + a * (m - μ), σ^2 + a^2 * v
-        y = m .+ sqrt(2 * v) .* z
-        P̃ = [
-            normal_pdf(y[i], μ + a * (Y[t][j] - μ), σ^2) /
-            normal_pdf(y[i], m, v) * w[i]
-            for j in eachindex(Y[t]), i in 1:N
-        ]
-        push!(transitions, P̃ ./ sum(P̃; dims = 2))
-        push!(Y, y)
+        m, v = rate_marginal(t + 1; y0, μ, a, σ)
+        push!(Y, m .+ sqrt(2 * v) .* z)
+        rows = [conditional_weights(y, t, N; y0, μ, a, σ)' for y in Y[t]]
+        push!(transitions, reduce(vcat, rows))
     end
     return Y, transitions
 end
@@ -253,13 +281,15 @@ end
 "Growth factor exp(r Δt) of the money market account at log short rate y."
 money_growth(y::Float64; Δt::Float64 = DT) = exp(exp(y) * Δt)
 
-"Add the wealth equation x' = A (x - Σu) + Σ(1 + R) u, with R set by `parameterize`."
+"Add the wealth equation x' = A (x - Σu) + Σ(1 + R) u, with R, and A if given, set by `parameterize`."
 function _markov_wealth!(sp, x, u, A, Ω, P)
     @constraint(sp, wealth, x.out == A * x.in + sum(u))
-    SDDP.parameterize(sp, Ω, P) do R
+    SDDP.parameterize(sp, Ω, P) do ω
+        # An out-of-sample noise (R = ..., A = ...) also carries the realized growth factor.
+        R, A_ω = ω isa NamedTuple ? (ω.R, ω.A) : (ω, A)
+        set_normalized_coefficient(wealth, x.in, -A_ω)
         for i in eachindex(u)
-            # x.out - A x.in - Σ_i (1 + R_i - A) u_i = 0.
-            set_normalized_coefficient(wealth, u[i], -(1 + R[i] - A))
+            set_normalized_coefficient(wealth, u[i], -(1 + R[i] - A_ω))
         end
         return
     end
