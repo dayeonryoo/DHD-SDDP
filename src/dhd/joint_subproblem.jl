@@ -67,30 +67,12 @@ function _check_unchanged(con, obj, first_stage_constraints)
     return
 end
 
-"Error if `parameterize` changed a first-stage row of the template of `node`."
-function _check_first_stage_unchanged(node::Node)
-    template = node.subproblem
-    for (F, S) in JuMP.list_of_constraint_types(template)
-        if F == JuMP.VariableRef
-            continue # Bounds and fixings are changed at every solve.
-        end
-        for con in JuMP.all_constraints(template, F, S)
-            obj = JuMP.constraint_object(con)
-            if _is_first_stage(obj.func, node.dhd.first_stage)
-                _check_unchanged(con, obj, node.dhd.first_stage_constraints)
-            end
-        end
-    end
-    return
-end
-
 "Error if `parameterize` changed a first-stage row recorded when the joint subproblem was built."
-function _check_recorded_first_stage_unchanged(node::Node)
-    # Cheaper than `_check_first_stage_unchanged` which reads every cut of the template.
+function _check_first_stage_unchanged(node::Node)
     for con in keys(node.dhd.first_stage_constraints)
+        # Bounds and fixings are changed at every solve.
         if !(JuMP.index(con) isa MOI.ConstraintIndex{MOI.VariableIndex})
-            obj = JuMP.constraint_object(con)
-            _check_unchanged(con, obj, node.dhd.first_stage_constraints)
+            _check_unchanged(con, JuMP.constraint_object(con), node.dhd.first_stage_constraints)
         end
     end
     return
@@ -186,7 +168,7 @@ function _reparameterize_recourse_copies!(node::Node, terms::AbstractVector)
     joint = node.dhd.joint
     for (c, term) in zip(copies, terms)
         node.parameterize(term)
-        _check_recorded_first_stage_unchanged(node)
+        _check_first_stage_unchanged(node)
         for (k, (con, row)) in enumerate(c.rows)
             c.rows[k] = con => _copy_row!(joint, con, row, c.variables)
         end
