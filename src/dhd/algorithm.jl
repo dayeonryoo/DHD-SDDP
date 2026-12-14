@@ -57,16 +57,39 @@ function _optimize_joint!(model::PolicyGraph, node::Node; require_dual::Bool)
         MOI.Utilities.reset_optimizer(joint)
         JuMP.optimize!(joint)
     end
-    # If retrying fails, throws an error.
+    # If retrying fails, write the cuts and the joint subproblem to files, as
+    # `attempt_numerical_recovery` does for the subproblem of an HD node.
     if !_has_joint_solution(joint; require_dual)
-        error(
-            "Unable to solve the joint subproblem of node $(node.index).\n" *
-            "   Termination status : $(JuMP.termination_status(joint))\n" *
-            "   Primal status      : $(JuMP.primal_status(joint))\n" *
-            "   Dual status        : $(JuMP.dual_status(joint))",
+        filename = "model_infeasible_node_$(node.index).cuts.json"
+        @info "Writing cuts to the file `$filename`"
+        write_cuts_to_file(model, filename)
+        _write_joint_subproblem_to_file(
+            node,
+            "joint_subproblem_$(node.index).mof.json",
         )
     end
     return
+end
+
+"Write the joint subproblem of `node` to `filename`, and error since it has no
+solution."
+function _write_joint_subproblem_to_file(node::Node, filename::String)
+    joint = node.dhd.joint
+    file = MOI.FileFormats.Model(; filename = filename)
+    MOI.copy_to(file, JuMP.backend(joint))
+    MOI.write_to_file(file, filename)
+    return error(
+        "Unable to solve the joint subproblem of node $(node.index).\n\n",
+        "  Termination status : $(JuMP.termination_status(joint))\n",
+        "  Primal status      : $(JuMP.primal_status(joint))\n",
+        "  Dual status        : $(JuMP.dual_status(joint)).\n\n",
+        "The joint subproblem was written to `$(filename)`.\n\n",
+        "There are two common causes of this error:\n",
+        "  1) you have a mistake in your formulation, or you violated\n",
+        "     the assumption of relatively complete recourse\n",
+        "  2) the solver encountered numerical issues\n\n",
+        "See https://odow.github.io/SDDP.jl/stable/tutorial/warnings/ for more information.",
+    )
 end
 
 "Return no duals when no duality handler is given."
@@ -237,6 +260,81 @@ function solve_dhd_node(
         child,
         scenario_path,
     )
+end
+
+"Solve `node` at `state` and `noise`: one solve for an HD node, or a joint solve
+and then a recourse solve that sees the next node `child` for a DHD node."
+function _solve_node(
+    model::PolicyGraph,
+    node::Node,
+    state::Dict{Symbol,Float64},
+    noise,
+    scenario_path;
+    duality_handler::Union{Nothing,AbstractDualityHandler},
+    child = nothing,
+)
+    if is_dhd(node)
+        return solve_dhd_node(model, node, state, noise, child, scenario_path)
+    end
+    return solve_subproblem(
+        model,
+        node,
+        state,
+        noise,
+        scenario_path;
+        duality_handler = duality_handler,
+    )
+end
+
+"Add one joint solve of the DHD child `child_node` to `items` in the backward
+pass, since the child's noise is inside its joint subproblem."
+function _solve_dhd_child!(
+    items::BackwardPassItems,
+    model::PolicyGraph,
+    child_node::Node,
+    probability::Float64,
+    outgoing_state::Dict{Symbol,Float64},
+    belief::Float64,
+    duality_handler::Union{Nothing,AbstractDualityHandler},
+)
+    @_timeit_threadsafe model.timer_output "solve_subproblem" begin
+        ret = solve_joint_subproblem(
+            model,
+            child_node,
+            outgoing_state;
+            duality_handler = duality_handler,
+        )
+    end
+    push!(items.duals, ret.duals)
+    push!(items.supports, Noise(nothing, 1.0))
+    push!(items.nodes, child_node.index)
+    push!(items.probability, probability)
+    push!(items.objectives, ret.objective)
+    push!(items.belief, belief)
+    return
+end
+
+"Add the value of the DHD root child `node` to the lower bound from one joint
+solve, since its noise is inside its joint subproblem."
+function _add_dhd_bound!(
+    objectives::Vector{Float64},
+    probabilities::Vector{Float64},
+    noise_supports::Vector,
+    model::PolicyGraph,
+    node::Node,
+    probability::Float64,
+    root_state::Dict{Symbol,Float64},
+)
+    ret = solve_joint_subproblem(
+        model,
+        node,
+        root_state;
+        duality_handler = nothing,
+    )
+    push!(objectives, ret.objective)
+    push!(probabilities, probability)
+    push!(noise_supports, nothing)
+    return
 end
 
 "Error if `model` has DHD nodes and `simulate` is given a duality handler."

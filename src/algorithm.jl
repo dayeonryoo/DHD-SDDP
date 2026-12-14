@@ -800,21 +800,15 @@ function solve_all_children(
         lock(child_node.lock)
         try
             if is_dhd(child_node)
-                # One joint solve, since the child's noise is inside its model.
-                @_timeit_threadsafe model.timer_output "solve_subproblem" begin
-                    subproblem_results = solve_joint_subproblem(
-                        model,
-                        child_node,
-                        outgoing_state;
-                        duality_handler = duality_handler,
-                    )
-                end
-                push!(items.duals, subproblem_results.duals)
-                push!(items.supports, Noise(nothing, 1.0))
-                push!(items.nodes, child_node.index)
-                push!(items.probability, child.probability)
-                push!(items.objectives, subproblem_results.objective)
-                push!(items.belief, belief)
+                _solve_dhd_child!(
+                    items,
+                    model,
+                    child_node,
+                    child.probability,
+                    outgoing_state,
+                    belief,
+                    duality_handler,
+                )
                 continue
             end
             @_timeit_threadsafe model.timer_output "prepare_backward_pass" begin
@@ -932,16 +926,15 @@ function calculate_bound(
         lock(node.lock)
         try
             if is_dhd(node)
-                # One joint solve, since the noise is inside the joint model.
-                joint_result = solve_joint_subproblem(
+                _add_dhd_bound!(
+                    objectives,
+                    probabilities,
+                    noise_supports,
                     model,
                     node,
-                    root_state;
-                    duality_handler = nothing,
+                    child.probability,
+                    root_state,
                 )
-                push!(objectives, joint_result.objective)
-                push!(probabilities, child.probability)
-                push!(noise_supports, nothing)
                 continue
             end
             for noise in node.noise_terms
@@ -1439,26 +1432,15 @@ function _simulate(
                 current_belief = Dict(node_index => 1.0)
             end
             # Solve the subproblem.
-            if is_dhd(node)
-                # Joint solve, fix the here-and-now values, and recourse solve.
-                subproblem_results = solve_dhd_node(
-                    model,
-                    node,
-                    incoming_state,
-                    noise,
-                    _next_node(scenario_path, depth),
-                    scenario_path[1:depth],
-                )
-            else
-                subproblem_results = solve_subproblem(
-                    model,
-                    node,
-                    incoming_state,
-                    noise,
-                    scenario_path[1:depth];
-                    duality_handler = duality_handler,
-                )
-            end
+            subproblem_results = _solve_node(
+                model,
+                node,
+                incoming_state,
+                noise,
+                scenario_path[1:depth];
+                duality_handler = duality_handler,
+                child = _next_node(scenario_path, depth),
+            )
             # Add the stage-objective
             cumulative_value += subproblem_results.stage_objective
             # Record useful variables from the solve.
@@ -1782,27 +1764,15 @@ function evaluate(
     child = nothing, # For a DHD node, this is the next node the recourse sees.
     controls_to_record = Symbol[],
 ) where {T}
-    if is_dhd(rule.node)
-        # First the here-and-now rule, then the recourse rule for `noise` and
-        # `child`.
-        ret = solve_dhd_node(
-            rule.model,
-            rule.node,
-            incoming_state,
-            noise,
-            child,
-            Tuple{T,Any}[],
-        )
-    else
-        ret = solve_subproblem(
-            rule.model,
-            rule.node,
-            incoming_state,
-            noise,
-            Tuple{T,Any}[];
-            duality_handler = nothing,
-        )
-    end
+    ret = _solve_node(
+        rule.model,
+        rule.node,
+        incoming_state,
+        noise,
+        Tuple{T,Any}[];
+        duality_handler = nothing,
+        child = child,
+    )
     return (
         stage_objective = ret.stage_objective,
         outgoing_state = ret.state,

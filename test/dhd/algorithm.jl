@@ -155,7 +155,8 @@ function test_solve_joint_infeasible_error()
     model = _two_stage_hydro()
     # Storage cannot stay non-negative when it starts at -10.
     @test_throws(
-        "Unable to solve the joint subproblem of node 2.",
+        "Unable to solve the joint subproblem of node 2.\n\n" *
+        "  Termination status : INFEASIBLE\n",
         SDDP.solve_joint_subproblem(
             model,
             model[2],
@@ -164,6 +165,12 @@ function test_solve_joint_infeasible_error()
         ),
     )
     @test model.ext[:numerical_issue]
+    # As for an HD node, the cuts and the failing subproblem are written.
+    for filename in
+        ("model_infeasible_node_2.cuts.json", "joint_subproblem_2.mof.json")
+        @test isfile(filename)
+        rm(filename)
+    end
     return
 end
 
