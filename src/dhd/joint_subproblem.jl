@@ -115,6 +115,30 @@ end
 
 _is_first_stage(f::Any, first_stage) = false
 
+"Return true if the joint subproblem can copy `f`: a number, variable, affine or
+quadratic expression, or a vector of these."
+function _is_copyable(
+    f::Union{Real,JuMP.VariableRef,JuMP.GenericAffExpr,JuMP.GenericQuadExpr},
+)
+    return true
+end
+
+_is_copyable(f::Vector) = all(_is_copyable, f)
+
+_is_copyable(f::Any) = false
+
+"Copy `f` into the joint subproblem of `node` with `variables`, or error if `f`
+is nonlinear."
+function _copy_to_joint(node::Node, f, variables)
+    if !_is_copyable(f)
+        error(
+            "DHD node $(node.index) has the nonlinear function `$f`, but DHD " *
+            "nodes support only affine and quadratic functions.",
+        )
+    end
+    return copy_and_replace_variables(f, variables)
+end
+
 "Error if `parameterize` changed a first-stage constraint."
 function _check_unchanged(con, obj, first_stage_constraints)
     old = get(first_stage_constraints, con, nothing)
@@ -176,6 +200,13 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
     end
     if node.objective_state !== nothing
         error("Objective states are not supported for DHD nodes.")
+    elseif JuMP.nonlinear_model(node.subproblem) !== nothing
+        # Its constraints are not listed by all_constraints, so they would be
+        # lost.
+        error(
+            "DHD node $(node.index) uses the legacy nonlinear interface, but " *
+            "DHD nodes support only affine and quadratic functions.",
+        )
     end
 
     template = node.subproblem
@@ -223,14 +254,14 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
                         first_stage_constraints[con] = obj
                     end
                 end
-                f = copy_and_replace_variables(obj.func, variables)
+                f = _copy_to_joint(node, obj.func, variables)
                 row = @constraint(joint, f in obj.set)
                 if !is_first_stage
                     push!(rows, con => row)
                 end
             end
         end
-        C = copy_and_replace_variables(node.stage_objective, variables)
+        C = _copy_to_joint(node, node.stage_objective, variables)
         push!(
             recourse_copies,
             RecourseCopy(noise, l, j, variables, rows, C, nothing),
@@ -259,24 +290,24 @@ function _reparameterize_recourse_copies!(node::Node, terms::AbstractVector)
             "term of the node, but got $(length(terms)).",
         )
     end
-    joint = node.dhd.joint
     for c in node.dhd.recourse_copies
         _parameterize_copy!(node, terms[c.noise_index], c.child)
         _check_first_stage_unchanged(node)
         for (k, (con, row)) in enumerate(c.rows)
-            c.rows[k] = con => _copy_row!(joint, con, row, c.variables)
+            c.rows[k] = con => _copy_row!(node, con, row, c.variables)
         end
         c.stage_objective =
-            copy_and_replace_variables(node.stage_objective, c.variables)
+            _copy_to_joint(node, node.stage_objective, c.variables)
     end
     _set_joint_objective!(node)
     return
 end
 
 "Copy the template row `con` into the joint row `row` and return the joint row."
-function _copy_row!(joint::JuMP.Model, con, row, variables)
+function _copy_row!(node::Node, con, row, variables)
+    joint = node.dhd.joint
     obj = JuMP.constraint_object(con)
-    f = copy_and_replace_variables(obj.func, variables)
+    f = _copy_to_joint(node, obj.func, variables)
     if f isa JuMP.GenericAffExpr &&
        obj.set isa Union{MOI.EqualTo,MOI.GreaterThan,MOI.LessThan}
         # Change an affine row in place, so the solver keeps its model.

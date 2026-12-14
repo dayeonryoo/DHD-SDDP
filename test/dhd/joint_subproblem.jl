@@ -325,6 +325,51 @@ function test_hd_child_error()
     return
 end
 
+"Build a one-stage DHD model whose node runs `f(sp, u, y)`."
+function _nonlinear_model(f)
+    return SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, u >= 0, SDDP.HereAndNow)
+        @variable(sp, y >= 0)
+        @constraint(sp, x.out == y + u)
+        @stageobjective(sp, u + x.out)
+        return f(sp, u, y)
+    end
+end
+
+function test_nonlinear_row_error()
+    @test_throws(
+        ErrorException(
+            "DHD node 1 has the nonlinear function `(sin(y) + u) - 1`, but " *
+            "DHD nodes support only affine and quadratic functions.",
+        ),
+        _nonlinear_model((sp, u, y) -> @constraint(sp, sin(y) + u <= 1)),
+    )
+    return
+end
+
+function test_nonlinear_stage_objective_error()
+    @test_throws(
+        ErrorException(
+            "DHD node 1 has the nonlinear function `exp(y) + u`, but DHD " *
+            "nodes support only affine and quadratic functions.",
+        ),
+        _nonlinear_model((sp, u, y) -> @stageobjective(sp, exp(y) + u)),
+    )
+    return
+end
+
+function test_legacy_nonlinear_error()
+    @test_throws(
+        ErrorException(
+            "DHD node 1 uses the legacy nonlinear interface, but DHD nodes " *
+            "support only affine and quadratic functions.",
+        ),
+        _nonlinear_model((sp, u, y) -> @NLconstraint(sp, y^3 >= 8)),
+    )
+    return
+end
+
 function test_set_optimizer()
     model = _small_model()
     optimizer = HiGHS.Optimizer
