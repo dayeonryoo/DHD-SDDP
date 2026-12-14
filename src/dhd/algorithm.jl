@@ -113,8 +113,19 @@ function _joint_duals(::Node, handler::AbstractDualityHandler)
     )
 end
 
-"Solve the joint subproblem of `node` at `state`, with the trained child
-probabilities and noise terms unless others are given."
+"""
+    solve_joint_subproblem(
+        model::PolicyGraph,
+        node::Node,
+        state::Dict{Symbol,Float64};
+        duality_handler::Union{Nothing,AbstractDualityHandler},
+        child_probabilities::Union{Nothing,AbstractVector} = nothing,
+        noise_terms::Union{Nothing,AbstractVector} = nothing,
+    )
+
+Solve the joint subproblem of `node` at `state`, with the trained child
+probabilities and noise terms unless others are given.
+"""
 function solve_joint_subproblem(
     model::PolicyGraph,
     node::Node,

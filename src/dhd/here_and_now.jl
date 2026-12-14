@@ -1,4 +1,8 @@
-"Tag for here-and-now variables: @variable(sp, u, SDDP.HereAndNow)."
+"""
+    HereAndNow
+
+Tag for here-and-now variables: `@variable(sp, u, SDDP.HereAndNow)`.
+"""
 struct HereAndNow end
 
 struct HereAndNowInfo
@@ -32,8 +36,12 @@ function JuMP.add_variable(
     return u
 end
 
-"Set `f(child)` to change the recourse rows of a DHD node for its child node
-`child`."
+"""
+    parameterize_child(f::Function, subproblem::JuMP.Model)
+
+Set `f(child)` to change the recourse rows of a DHD node for its child node
+`child`.
+"""
 function parameterize_child(f::Function, subproblem::JuMP.Model)
     node = get_node(subproblem)
     if node.parameterize_child !== nothing

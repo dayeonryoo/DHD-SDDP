@@ -1675,7 +1675,7 @@ end
     )
 
 Evalute the decision rule `rule` at the point described by the `incoming_state`
-and `noise`. For a DHD node, `child` is the next node the recourse sees.
+and `noise`.
 
 ## Keyword arguments
 
@@ -1686,6 +1686,9 @@ SDDP.jl. To see what these are, use `model.initial_root_state`, where
 
 `noise` will be the value passed as the noise to the `SDDP.parameterize`
 callback. If the node is deterministic, omit the `noise` argument.
+
+For a DHD node, `child` is the next node that the recourse sees; omit it at a
+node with one child, or to use the expected cost-to-go over the children.
 
 Pass a list of symbols to `controls_to_record` to save the optimal primal
 solution corresponding to the names registered in the subproblem.

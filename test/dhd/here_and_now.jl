@@ -63,6 +63,30 @@ function test_HereAndNow_unknown_keyword()
     return
 end
 
+function test_show_node()
+    model = SDDP.LinearPolicyGraph(; stages = 2, lower_bound = 0.0) do sp, t
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        if t == 2
+            @variable(sp, u[1:3] >= 0, SDDP.HereAndNow)
+        end
+    end
+    # HD nodes print as in SDDP.jl.
+    @test sprint(show, model[1]) == """
+    Node 1
+      # State variables : 1
+      # Children        : 1
+      # Noise terms     : 1
+    """
+    @test sprint(show, model[2]) == """
+    Node 2
+      # State variables : 1
+      # Here-and-now    : 3
+      # Children        : 0
+      # Noise terms     : 1
+    """
+    return
+end
+
 function test_parameterize_child_duplicate_error()
     @test_throws(
         ErrorException("Duplicate calls to SDDP.parameterize_child detected."),

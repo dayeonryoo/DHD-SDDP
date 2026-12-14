@@ -670,6 +670,9 @@ end
 function Base.show(io::IO, node::Node)
     println(io, "Node $(node.index)")
     println(io, "  # State variables : ", length(node.states))
+    if is_dhd(node)
+        println(io, "  # Here-and-now    : ", length(node.here_and_now))
+    end
     println(io, "  # Children        : ", length(node.children))
     println(io, "  # Noise terms     : ", length(node.noise_terms))
     return
