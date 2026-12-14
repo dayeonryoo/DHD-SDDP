@@ -534,22 +534,6 @@ function test_backward_pass_weights_children()
     return
 end
 
-function test_backward_pass_monte_carlo_error()
-    model = _two_stage_hydro()
-    @test_throws(
-        ErrorException(
-            "`SDDP.MonteCarloSampler` is not supported for DHD nodes. Use " *
-            "`SDDP.CompleteSampler()`.",
-        ),
-        _backward_pass(
-            model,
-            6.0;
-            backward_sampling_scheme = SDDP.MonteCarloSampler(1),
-        ),
-    )
-    return
-end
-
 function test_simulate_dhd()
     model = _two_stage_hydro()
     _add_exact_cut(model)
@@ -827,6 +811,24 @@ function test_solve_joint_child_probabilities()
         ErrorException("Expected one probability for each of the 2 children."),
         solve(; child_probabilities = [1.0]),
     )
+    for p in ([0.5, 0.6], [1.5, -0.5])
+        @test_throws(
+            ErrorException(
+                "The child probabilities $p must be non-negative and sum to 1.",
+            ),
+            solve(; child_probabilities = p),
+        )
+    end
+    return
+end
+
+function test_optimize_hook_error()
+    model = _two_stage_hydro()
+    SDDP.pre_optimize_hook((args...) -> nothing, model[1])
+    @test_throws(
+        ErrorException("Optimize hooks are not supported for DHD nodes yet."),
+        SDDP.calculate_bound(model),
+    )
     return
 end
 
@@ -854,7 +856,8 @@ function test_train_after_reading_multi_cuts()
     return
 end
 
-function test_train_multi_cut_children_order_error()
+"Nodes 1 and 2 list the children 3 and 4 in different orders; 1 and 2 are DHD if `dhd_parents`."
+function _children_order_model(; dhd_parents::Bool)
     graph = SDDP.Graph(0)
     for i in 1:4
         SDDP.add_node(graph, i)
@@ -865,17 +868,43 @@ function test_train_multi_cut_children_order_error()
     SDDP.add_edge(graph, 1 => 4, 0.5)
     SDDP.add_edge(graph, 2 => 4, 0.5)
     SDDP.add_edge(graph, 2 => 3, 0.5)
-    model = SDDP.PolicyGraph(graph; lower_bound = 0.0, optimizer = HiGHS.Optimizer) do sp, node
+    return SDDP.PolicyGraph(
+        graph;
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, node
         @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
-        @variable(sp, 0 <= u <= 1, SDDP.HereAndNow)
+        if dhd_parents || node >= 3
+            @variable(sp, 0 <= u <= 1, SDDP.HereAndNow)
+        else
+            @variable(sp, 0 <= u <= 1)
+        end
         @constraint(sp, x.out == x.in + u)
         @stageobjective(sp, u)
     end
+end
+
+function test_train_multi_cut_children_order_error()
     for cut_type in (SDDP.SINGLE_CUT, SDDP.MULTI_CUT)
+        model = _children_order_model(; dhd_parents = true)
         @test_throws(
             "have the same children in different orders.",
             SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type),
         )
+        # Without shared cuts, each node's cuts follow its own children.
+        model = _children_order_model(; dhd_parents = true)
+        SDDP.train(
+            model;
+            iteration_limit = 1,
+            print_level = 0,
+            cut_type,
+            refine_at_similar_nodes = false,
+        )
+        @test SDDP.termination_status(model) == :iteration_limit
+        # HD nodes 1 and 2 share cuts as in SDDP.jl.
+        model = _children_order_model(; dhd_parents = false)
+        SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type)
+        @test SDDP.termination_status(model) == :iteration_limit
     end
     return
 end

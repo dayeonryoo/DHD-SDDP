@@ -97,13 +97,16 @@ function solve_joint_subproblem(
     child_probabilities::Union{Nothing,AbstractVector} = nothing,
     noise_terms::Union{Nothing,AbstractVector} = nothing,
 )
+    if node.pre_optimize_hook !== nothing || node.post_optimize_hook !== nothing
+        error("Optimize hooks are not supported for DHD nodes yet.")
+    end
     _initialize_solver(node; throw_error = false)
     try
         if noise_terms !== nothing
             _reparameterize_recourse_copies!(node, noise_terms)
         end
         if child_probabilities !== nothing
-            _set_child_probabilities!(model, node, child_probabilities)
+            _set_child_probabilities!(node, child_probabilities)
         end
         # Fix x.in.
         for (name, value) in state
@@ -219,17 +222,6 @@ function solve_dhd_node(
     )
 end
 
-"Error unless every noise of a DHD child is used in the backward pass."
-function _check_backward_sampling_scheme(scheme::AbstractBackwardSamplingScheme)
-    if !(scheme isa CompleteSampler)
-        error(
-            "`SDDP.$(nameof(typeof(scheme)))` is not supported for DHD nodes. Use " *
-            "`SDDP.CompleteSampler()`.",
-        )
-    end
-    return
-end
-
 "Error if `model` has DHD nodes and `simulate` is given a duality handler."
 function _throw_if_dhd_duality_handler(model::PolicyGraph, duality_handler)
     if duality_handler !== nothing && any(is_dhd, values(model.nodes))
@@ -240,11 +232,13 @@ function _throw_if_dhd_duality_handler(model::PolicyGraph, duality_handler)
     return
 end
 
-"Error if two nodes with the same children list them in different orders."
+"Error if a DHD node and a node with the same children list them in different orders."
 function _throw_if_children_out_of_order(model::PolicyGraph)
-    # Shared multi-cuts go to local cost-to-go i at every such node, so child i must be the same.
+    # A shared multi-cut on local cost-to-go i goes to the copies of child i, so child i must be the same.
     for (index, others) in get_same_children(model), other in others
-        if [c.term for c in model[index].children] != [c.term for c in model[other].children]
+        if !is_dhd(model[index]) && !is_dhd(model[other])
+            continue
+        elseif [c.term for c in model[index].children] != [c.term for c in model[other].children]
             error("Nodes $index and $other have the same children in different orders.")
         end
     end
@@ -254,7 +248,7 @@ end
 "Error if `train` is given an option that DHD nodes do not support yet."
 function _throw_if_dhd_train_options(
     model::PolicyGraph;
-    cut_type,
+    refine_at_similar_nodes,
     risk_measure,
     root_node_risk_measure,
     forward_pass,
@@ -268,7 +262,6 @@ function _throw_if_dhd_train_options(
     end
     risk_measures = values(to_nodal_form(model, risk_measure))
     supported = [
-        "cut_type" => cut_type in (SINGLE_CUT, MULTI_CUT),
         "risk_measure" => all(r -> r isa Expectation, risk_measures),
         "root_node_risk_measure" => root_node_risk_measure isa Expectation,
         "forward_pass" => forward_pass isa DefaultForwardPass,
@@ -287,7 +280,7 @@ function _throw_if_dhd_train_options(
     if any(node -> (is_dhd(node) && node.has_integrality), values(model.nodes))
         error("`SDDP.train` does not support integer variables in DHD nodes yet.")
     end
-    if cut_type == MULTI_CUT || any(_needs_per_child_cuts, values(model.nodes))
+    if refine_at_similar_nodes
         _throw_if_children_out_of_order(model)
     end
     return

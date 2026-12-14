@@ -29,7 +29,7 @@ end
 is_dhd(node::Node) = node.dhd !== nothing
 
 "Return true if the DHD `node` has more than one child, so each copy needs its own child's cost-to-go."
-_needs_per_child_cuts(node::Node) = !isempty(node.here_and_now) && length(node.children) > 1
+_needs_per_child_cuts(node::Node) = is_dhd(node) && length(node.children) > 1
 
 "Error unless the children of the DHD `node` are DHD nodes with probabilities summing to 1."
 function _check_dhd_children(model::PolicyGraph, node::Node)

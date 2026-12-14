@@ -224,13 +224,20 @@ function test_multi_cut_risk_set_error()
     node = _two_child_model()[(1, 1)]
     _add_test_multi_cut(node)
     @test_throws(
-        ErrorException("DHD nodes support multi-cut only with the expectation."),
+        ErrorException(
+            "DHD node (1, 1) already has a multi-cut link: DHD nodes support " *
+            "multi-cut only with the expectation.",
+        ),
         _add_test_multi_cut(node, p = [0.5, 0.5]),
     )
     # Probabilities other than the children's.
     node = _two_child_model()[(1, 1)]
     @test_throws(
-        ErrorException("DHD nodes support multi-cut only with the expectation."),
+        ErrorException(
+            "The multi-cut probabilities [0.5, 0.5] of DHD node (1, 1) are " *
+            "not its child probabilities [0.3, 0.7]: DHD nodes support " *
+            "multi-cut only with the expectation.",
+        ),
         _add_test_multi_cut(node, p = [0.5, 0.5]),
     )
     return

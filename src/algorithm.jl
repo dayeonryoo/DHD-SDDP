@@ -801,7 +801,6 @@ function solve_all_children(
         try
             if is_dhd(child_node)
                 # One joint solve, since the child's noise is inside its model.
-                _check_backward_sampling_scheme(backward_sampling_scheme)
                 @_timeit_threadsafe model.timer_output "solve_subproblem" begin
                     subproblem_results = solve_joint_subproblem(
                         model,
@@ -1190,7 +1189,7 @@ function train(
 )
     _throw_if_dhd_train_options(
         model;
-        cut_type,
+        refine_at_similar_nodes,
         risk_measure,
         root_node_risk_measure,
         forward_pass,

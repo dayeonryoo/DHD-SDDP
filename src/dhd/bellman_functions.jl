@@ -23,10 +23,6 @@ function _initialize_dhd_bellman_function!(node::Node)
     if !is_dhd(node)
         return
     end
-    if _needs_per_child_cuts(node)
-        # Copy (j, l) needs the cost-to-go of child j.
-        node.bellman_function.cut_type = MULTI_CUT
-    end
     Θ = bellman_term(node.bellman_function)
     joint = node.dhd.joint
     for (l, c) in enumerate(node.dhd.recourse_copies)
@@ -97,11 +93,18 @@ function _add_link_to_recourse_copies!(node::Node, p::Vector{Float64}, link::JuM
     if !is_dhd(node)
         return
     elseif !isempty(node.dhd.link_probabilities)
-        error("DHD nodes support multi-cut only with the expectation.")
+        error(
+            "DHD node $(node.index) already has a multi-cut link: DHD nodes " *
+            "support multi-cut only with the expectation.",
+        )
     end
     q = [child.probability for child in node.children]
     if length(p) != length(q) || !isapprox(p, q; atol = 1e-8)
-        error("DHD nodes support multi-cut only with the expectation.")
+        error(
+            "The multi-cut probabilities $p of DHD node $(node.index) are not " *
+            "its child probabilities $q: DHD nodes support multi-cut only " *
+            "with the expectation.",
+        )
     end
     node.dhd.template_link = link
     append!(node.dhd.link_probabilities, p)
@@ -109,11 +112,11 @@ function _add_link_to_recourse_copies!(node::Node, p::Vector{Float64}, link::JuM
 end
 
 "Weight the copies of child j by p[j] in the joint objective."
-function _set_child_probabilities!(model::PolicyGraph, node::Node, p::AbstractVector)
+function _set_child_probabilities!(node::Node, p::AbstractVector)
     if length(p) != length(node.children)
         error("Expected one probability for each of the $(length(node.children)) children.")
-    elseif !all(child -> is_dhd(model[child.term]), node.children)
-        error("Reweighting needs every child to be a DHD node.")
+    elseif any(<(0), p) || !isapprox(sum(p), 1.0; atol = 1e-8)
+        error("The child probabilities $p must be non-negative and sum to 1.")
     end
     _set_joint_objective!(node, p)
     return
