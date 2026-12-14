@@ -229,7 +229,7 @@ function test_recourse_first_stage_changed_error()
     model = SDDP.LinearPolicyGraph(;
         stages = 1,
         lower_bound = 0.0,
-        optimizer = HiGHS.Optimizer
+        optimizer = HiGHS.Optimizer,
     ) do sp, t
         @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
         @variable(sp, u >= 0, SDDP.HereAndNow)
@@ -449,7 +449,7 @@ function _backward_pass(model, x; kwargs...)
         Tuple{Int,Float64}[(1, 2.0)],
         [Dict(:x_storage => x)],
         NTuple{0,Float64}[],
-        Tuple{Int,Dict{Int,Float64}}[]
+        Tuple{Int,Dict{Int,Float64}}[],
     )
 end
 
@@ -498,11 +498,8 @@ function test_backward_pass_one_solve_per_child()
 end
 
 function test_backward_pass_weights_children()
-    graph = SDDP.Graph(
-        0,
-        [1, 2, 3],
-        [(0 => 1, 1.0), (1 => 2, 0.3), (1 => 3, 0.7)],
-    )
+    graph =
+        SDDP.Graph(0, [1, 2, 3], [(0 => 1, 1.0), (1 => 2, 0.3), (1 => 3, 0.7)])
     model = SDDP.PolicyGraph(
         graph;
         lower_bound = 0.0,
@@ -525,7 +522,8 @@ function test_backward_pass_weights_children()
         @stageobjective(sp, 500 * u_unmet_demand + cost * u_thermal)
     end
     _backward_pass(model, 6.0)
-    # One cut per child at x = 6: V = 20, λ = -20 (node 2) and V = 40, λ = -40 (node 3).
+    # One cut per child at x = 6: V = 20, λ = -20 (node 2) and V = 40, λ = -40
+    # (node 3).
     node = model[1]
     cut_2, cut_3 = (only(V.cuts) for V in node.bellman_function.local_thetas)
     @test cut_2.intercept ≈ 140 && cut_2.coefficients[:x_storage] ≈ -20
@@ -554,10 +552,10 @@ function test_simulate_dhd()
 end
 
 function test_simulate_dhd_duality_handler_error()
-    model= _two_stage_hydro()
+    model = _two_stage_hydro()
     @test_throws(
         ErrorException(
-            "`SDDP.simulate` does not support a `duality_handler` for DHD nodes yet."
+            "`SDDP.simulate` does not support a `duality_handler` for DHD nodes yet.",
         ),
         SDDP.simulate(
             model,
@@ -578,7 +576,8 @@ function test_decision_rule_dhd()
             noise = w,
             controls_to_record = [:u_thermal, :u_hydro],
         )
-        # The commitment is u_thermal = max(0, 7 - x) = 4 at x = 3 for both noises.
+        # The commitment is u_thermal = max(0, 7 - x) = 4 at x = 3 for both
+        # noises.
         # u_hydro = 9 - u_thermal = 5, and the stage cost is 20 * u_thermal.
         @test result.controls[:u_thermal] ≈ 4
         @test result.controls[:u_hydro] ≈ 5
@@ -617,7 +616,7 @@ function test_train_unsupported_options()
         name = only(keys(kwargs))
         @test_throws(
             ErrorException(
-                "`SDDP.train` does not support this `$name` for DHD nodes yet."
+                "`SDDP.train` does not support this `$name` for DHD nodes yet.",
             ),
             SDDP.train(model; iteration_limit = 1, print_level = 0, kwargs...),
         )
@@ -637,7 +636,7 @@ function test_train_integer_error()
     end
     @test_throws(
         ErrorException(
-            "`SDDP.train` does not support integer variables in DHD nodes yet."
+            "`SDDP.train` does not support integer variables in DHD nodes yet.",
         ),
         SDDP.train(model1; iteration_limit = 1, print_level = 0),
     )
@@ -652,7 +651,7 @@ function test_train_integer_error()
     end
     @test_throws(
         ErrorException(
-            "`SDDP.train` does not support integer variables in DHD nodes yet."
+            "`SDDP.train` does not support integer variables in DHD nodes yet.",
         ),
         SDDP.train(model2; iteration_limit = 1, print_level = 0),
     )
@@ -718,7 +717,7 @@ end
 function test_train_matches_dh_aug()
     # The tutorial's decision-hazard model has the documented optimum $410.
     @test _dh_aug_optimum(; stages = 4) ≈ 410
-    # The tutorial's model, and a variant where unmet deemand is cheaper.
+    # The tutorial's model, and a variant where unmet demand is cheaper.
     for (Ω, voll) in [([2.0, 3.0], 500), ([0.0, 2.0, 4.0], 50)]
         exact = _dh_aug_optimum(; stages = 4, Ω, voll)
         model = _simple_hydro(; stages = 4, dhd = true, Ω, voll)
@@ -732,7 +731,13 @@ end
 function test_solve_joint_noise_terms()
     model = _two_stage_hydro()
     node, x = model[2], Dict(:x_storage => 6.0)
-    solve(; kwargs...) = SDDP.solve_joint_subproblem(model, node, x; duality_handler = nothing, kwargs...)
+    solve(; kwargs...) = SDDP.solve_joint_subproblem(
+        model,
+        node,
+        x;
+        duality_handler = nothing,
+        kwargs...,
+    )
     # No inflow: 3 units of thermal at 20.
     @test solve(; noise_terms = [0.0, 0.0]).objective ≈ 60
     # Inflow of 5: hydro covers the demand.
@@ -740,7 +745,9 @@ function test_solve_joint_noise_terms()
     # The trained noise is restored.
     @test solve().objective ≈ 20
     @test_throws(
-        ErrorException("Expected 2 noise terms, one per noise term of the node, but got 1."),
+        ErrorException(
+            "Expected 2 noise terms, one per noise term of the node, but got 1.",
+        ),
         solve(; noise_terms = [0.0]),
     )
     return
@@ -768,7 +775,12 @@ end
 
 function test_train_multi_cut()
     model = _two_child_model()
-    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    SDDP.train(
+        model;
+        iteration_limit = 2,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+    )
     # Average price 1.25 > 1, so buy 5 at stage 1.
     @test SDDP.calculate_bound(model) ≈ 5
     node = model[(1, 1)]
@@ -780,7 +792,12 @@ end
 
 function test_train_multi_cut_one_child()
     model = _two_stage_hydro()
-    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    SDDP.train(
+        model;
+        iteration_limit = 2,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+    )
     node = model[1]
     @test node.bellman_function.cut_type == SDDP.MULTI_CUT
     @test node.dhd.link_probabilities == [1.0]
@@ -795,10 +812,21 @@ end
 
 function test_solve_joint_child_probabilities()
     model = _two_child_model()
-    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    SDDP.train(
+        model;
+        iteration_limit = 2,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+    )
     node, x = model[(1, 1)], Dict(:x => 0.0)
     u = node.subproblem[:u]
-    solve(; kwargs...) = SDDP.solve_joint_subproblem(model, node, x; duality_handler = nothing, kwargs...)
+    solve(; kwargs...) = SDDP.solve_joint_subproblem(
+        model,
+        node,
+        x;
+        duality_handler = nothing,
+        kwargs...,
+    )
     # Only the cheap child: wait and buy 5 at 0.5.
     ret = solve(; child_probabilities = [1.0, 0.0])
     @test ret.objective ≈ 2.5
@@ -834,7 +862,12 @@ end
 
 function test_train_after_reading_multi_cuts()
     model = _two_child_model()
-    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    SDDP.train(
+        model;
+        iteration_limit = 2,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+    )
     filename = tempname()
     SDDP.write_cuts_to_file(model, filename)
     new_model = _two_child_model()
@@ -856,7 +889,8 @@ function test_train_after_reading_multi_cuts()
     return
 end
 
-"Nodes 1 and 2 list the children 3 and 4 in different orders; 1 and 2 are DHD if `dhd_parents`."
+"Nodes 1 and 2 list the children 3 and 4 in different orders; 1 and 2 are DHD if
+`dhd_parents`."
 function _children_order_model(; dhd_parents::Bool)
     graph = SDDP.Graph(0)
     for i in 1:4
@@ -946,8 +980,10 @@ function test_copies_per_child()
     copies = node.dhd.recourse_copies
     @test [(c.child, c.noise_index) for c in copies] == [(1, 1), (2, 1)]
     s = node.subproblem[:s]
-    # The hook set each copy's selling price, and the objective weights each copy by p_j q_l.
-    @test [coefficient(c.stage_objective, c.variables[s]) for c in copies] == [0.0, -0.8]
+    # The hook set each copy's selling price, and the objective weights each
+    # copy by p_j q_l.
+    prices = [coefficient(c.stage_objective, c.variables[s]) for c in copies]
+    @test prices == [0.0, -0.8]
     f = objective_function(node.dhd.joint)
     @test all(coefficient(f, c.theta) == 0.5 for c in copies)
     return
@@ -959,7 +995,14 @@ function test_train_recourse_sees_child()
     @test SDDP.calculate_bound(model) ≈ 4.25
     for (i, x_out, θ) in [(1, 0.0, 2.5), (2, 5.0, 0.0)]
         path = [((1, 1), nothing), ((2, i), nothing)]
-        sim = only(SDDP.simulate(model, 1, [:x, :u]; sampling_scheme = SDDP.Historical(path)))
+        sim = only(
+            SDDP.simulate(
+                model,
+                1,
+                [:x, :u];
+                sampling_scheme = SDDP.Historical(path),
+            ),
+        )
         @test sim[1][:u] ≈ 5
         @test sim[1][:x].out ≈ x_out
         # θ equals the cost-to-go of the realized child.
@@ -974,7 +1017,9 @@ function test_parameterize_child_changes_value()
     @test SDDP.calculate_bound(model) ≈ 5
     # Selling at 0 never pays, so child 1 keeps its stock.
     path = [((1, 1), nothing), ((2, 1), nothing)]
-    sim = only(SDDP.simulate(model, 1, [:x]; sampling_scheme = SDDP.Historical(path)))
+    sim = only(
+        SDDP.simulate(model, 1, [:x]; sampling_scheme = SDDP.Historical(path)),
+    )
     @test sim[1][:x].out ≈ 5
     return
 end
@@ -1002,7 +1047,9 @@ end
 function test_global_cut_on_two_child_node_error()
     node = _child_model()[(1, 1)]
     @test_throws(
-        ErrorException("DHD node (1, 1) has more than one child, so it needs a cut for each child."),
+        ErrorException(
+            "DHD node (1, 1) has more than one child, so it needs a cut for each child.",
+        ),
         SDDP._add_cut(
             node.bellman_function.global_theta,
             0.0,
@@ -1020,7 +1067,11 @@ function test_decision_rule_dhd_child()
     SDDP.train(model; iteration_limit = 3, print_level = 0)
     rule = SDDP.DecisionRule(model; node = (1, 1))
     for (i, x_out) in [(1, 0.0), (2, 5.0)]
-        ret = SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0), child = (2, i))
+        ret = SDDP.evaluate(
+            rule;
+            incoming_state = Dict(:x => 0.0),
+            child = (2, i),
+        )
         @test ret.outgoing_state[:x] ≈ x_out
     end
     # The hook needs the child.
@@ -1044,15 +1095,17 @@ function test_decision_rule_dhd_without_child()
     rule = SDDP.DecisionRule(model; node = (1, 1))
     x = Dict(:x => 0.0)
     # Child 1 buys at 0.5 < 0.8, so selling all 5 units pays.
-    @test SDDP.evaluate(rule; incoming_state = x, child = (2, 1)).outgoing_state[:x] ≈
-          0 atol = 1e-6
-    # Without a child, θ ≥ 0.5 θ_1 + 0.5 θ_2 values a unit at 1.25 > 0.8, so keep it.
+    ret = SDDP.evaluate(rule; incoming_state = x, child = (2, 1))
+    @test ret.outgoing_state[:x] ≈ 0 atol = 1e-6
+    # Without a child, θ ≥ 0.5 θ_1 + 0.5 θ_2 values a unit at 1.25 > 0.8, so
+    # keep it.
     @test SDDP.evaluate(rule; incoming_state = x).outgoing_state[:x] ≈ 5
     return
 end
 
 function test_train_hd_parent()
-    # Thermal is chosen after the inflow at stage 1, and before it at stages 2 and 3.
+    # Thermal is chosen after the inflow at stage 1, and before it at stages 2
+    # and 3.
     function build()
         return SDDP.LinearPolicyGraph(;
             stages = 3,
@@ -1079,7 +1132,9 @@ function test_train_hd_parent()
         end
     end
     model = build()
-    @test !SDDP.is_dhd(model[1]) && SDDP.is_dhd(model[2]) && SDDP.is_dhd(model[3])
+    @test !SDDP.is_dhd(model[1]) &&
+          SDDP.is_dhd(model[2]) &&
+          SDDP.is_dhd(model[3])
     det = SDDP.deterministic_equivalent(build(), HiGHS.Optimizer)
     set_silent(det)
     optimize!(det)

@@ -28,7 +28,7 @@ function test_HereAndNow_bounds()
     return
 end
 
-function test_HerAndNow_container()
+function test_HereAndNow_container()
     model = SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
         @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
         @variable(sp, u[1:3] >= 0, SDDP.HereAndNow)
@@ -78,7 +78,9 @@ end
 
 function test_parameterize_child_without_here_and_now_error()
     @test_throws(
-        ErrorException("`SDDP.parameterize_child` needs here-and-now variables in node 1."),
+        ErrorException(
+            "`SDDP.parameterize_child` needs here-and-now variables in node 1.",
+        ),
         SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
             @variable(sp, x, SDDP.State, initial_value = 0.0)
             SDDP.parameterize_child(child -> nothing, sp)

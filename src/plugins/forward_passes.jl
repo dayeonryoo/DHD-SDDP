@@ -99,7 +99,8 @@ function forward_pass(
             # Solve the subproblem, note that `duality_handler = nothing`.
             @_timeit_threadsafe model.timer_output "solve_subproblem" begin
                 if is_dhd(node)
-                    # Joint solve, fix the here-and-now-values, then recourse solve.
+                    # Joint solve, fix the here-and-now values, then recourse
+                    # solve.
                     subproblem_results = solve_dhd_node(
                         model,
                         node,

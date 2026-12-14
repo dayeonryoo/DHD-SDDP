@@ -57,7 +57,7 @@ function _optimize_joint!(model::PolicyGraph, node::Node; require_dual::Bool)
         MOI.Utilities.reset_optimizer(joint)
         JuMP.optimize!(joint)
     end
-    # If retryinig fails, throws an error.
+    # If retrying fails, throws an error.
     if !_has_joint_solution(joint; require_dual)
         error(
             "Unable to solve the joint subproblem of node $(node.index).\n" *
@@ -82,13 +82,16 @@ function _joint_duals(node::Node, ::ContinuousConicDuality)
     )
 end
 
-"LagrangianDuality, StrengthenedConicDuality, FixedDiscreteDuality, BadnitDuality."
+"LagrangianDuality, StrengthenedConicDuality, FixedDiscreteDuality,
+BadnitDuality."
 function _joint_duals(::Node, handler::AbstractDualityHandler)
-    return error("`SDDP.$(nameof(typeof(handler)))` is not supported for DHD nodes yet.")
+    return error(
+        "`SDDP.$(nameof(typeof(handler)))` is not supported for DHD nodes yet.",
+    )
 end
 
-"Solve the joint subproblem of `node` at `state`, with the trained child probabilities
-and noise terms unless others are given."
+"Solve the joint subproblem of `node` at `state`, with the trained child
+probabilities and noise terms unless others are given."
 function solve_joint_subproblem(
     model::PolicyGraph,
     node::Node,
@@ -112,7 +115,11 @@ function solve_joint_subproblem(
         for (name, value) in state
             JuMP.fix(node.dhd.first_stage[node.states[name].in], value)
         end
-        _optimize_joint!(model, node; require_dual = duality_handler !== nothing)
+        _optimize_joint!(
+            model,
+            node;
+            require_dual = duality_handler !== nothing,
+        )
         here_and_now = Dict{JuMP.VariableRef,Float64}(
             u => JuMP.value(node.dhd.first_stage[u]) for u in node.here_and_now
         )
@@ -123,7 +130,10 @@ function solve_joint_subproblem(
         )
     finally
         if noise_terms !== nothing
-            _reparameterize_recourse_copies!(node, [n.term for n in node.noise_terms])
+            _reparameterize_recourse_copies!(
+                node,
+                [n.term for n in node.noise_terms],
+            )
         end
         if child_probabilities !== nothing
             _set_joint_objective!(node)
@@ -148,13 +158,17 @@ function _prepare_recourse!(node::Node, child)
     if child === nothing && length(node.children) == 1
         child = only(node.children).term
     end
-    j = child === nothing ? nothing : findfirst(c -> c.term == child, node.children)
+    j =
+        child === nothing ? nothing :
+        findfirst(c -> c.term == child, node.children)
     if child !== nothing && j === nothing
         error("Node $child is not a child of node $(node.index).")
     end
     if node.parameterize_child !== nothing && !isempty(node.children)
         if j === nothing
-            error("The recourse of node $(node.index) depends on its child, so the child must be given.")
+            error(
+                "The recourse of node $(node.index) depends on its child, so the child must be given.",
+            )
         end
         node.parameterize_child(child)
         # The hook may have changed the stage objective.
@@ -165,7 +179,8 @@ function _prepare_recourse!(node::Node, child)
     if link !== nothing
         p = node.dhd.link_probabilities
         for (i, V) in enumerate(node.bellman_function.local_thetas)
-            # θ ≥ θ_j once child j is revealed, and θ ≥ ∑ p_i θ_i if no child is given.
+            # θ ≥ θ_j once child j is revealed, and θ ≥ ∑ p_i θ_i if no child is
+            # given.
             w = j === nothing ? p[i] : (i == j ? 1.0 : 0.0)
             JuMP.set_normalized_coefficient(link, V.theta, -w)
         end
@@ -201,7 +216,8 @@ function solve_recourse_subproblem(
     )
 end
 
-"Solve the joint subproblem, then the recourse subproblem for `noise` and the child node `child`."
+"Solve the joint subproblem, then the recourse subproblem for `noise` and the
+child node `child`."
 function solve_dhd_node(
     model::PolicyGraph,
     node::Node,
@@ -210,7 +226,8 @@ function solve_dhd_node(
     child,
     scenario_path,
 )
-    joint = solve_joint_subproblem(model, node, state; duality_handler = nothing)
+    joint =
+        solve_joint_subproblem(model, node, state; duality_handler = nothing)
     return solve_recourse_subproblem(
         model,
         node,
@@ -226,20 +243,26 @@ end
 function _throw_if_dhd_duality_handler(model::PolicyGraph, duality_handler)
     if duality_handler !== nothing && any(is_dhd, values(model.nodes))
         error(
-            "`SDDP.simulate` does not support a `duality_handler` for DHD nodes yet."
+            "`SDDP.simulate` does not support a `duality_handler` for DHD nodes yet.",
         )
     end
     return
 end
 
-"Error if a DHD node and a node with the same children list them in different orders."
+"Error if a DHD node and a node with the same children list them in different
+orders."
 function _throw_if_children_out_of_order(model::PolicyGraph)
-    # A shared multi-cut on local cost-to-go i goes to the copies of child i, so child i must be the same.
+    # A shared multi-cut on local cost-to-go i goes to the copies of child i, so
+    # child i must be the same.
     for (index, others) in get_same_children(model), other in others
         if !is_dhd(model[index]) && !is_dhd(model[other])
             continue
-        elseif [c.term for c in model[index].children] != [c.term for c in model[other].children]
-            error("Nodes $index and $other have the same children in different orders.")
+        end
+        terms = [c.term for c in model[index].children]
+        if terms != [c.term for c in model[other].children]
+            error(
+                "Nodes $index and $other have the same children in different orders.",
+            )
         end
     end
     return
@@ -274,11 +297,15 @@ function _throw_if_dhd_train_options(
     ]
     for (name, ok) in supported
         if !ok
-            error("`SDDP.train` does not support this `$name` for DHD nodes yet.")
+            error(
+                "`SDDP.train` does not support this `$name` for DHD nodes yet.",
+            )
         end
     end
     if any(node -> (is_dhd(node) && node.has_integrality), values(model.nodes))
-        error("`SDDP.train` does not support integer variables in DHD nodes yet.")
+        error(
+            "`SDDP.train` does not support integer variables in DHD nodes yet.",
+        )
     end
     if refine_at_similar_nodes
         _throw_if_children_out_of_order(model)

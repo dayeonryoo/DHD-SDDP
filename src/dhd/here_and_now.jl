@@ -12,9 +12,7 @@ function JuMP.build_variable(
     kwargs...,
 )
     if !isempty(kwargs)
-        _error(
-            "Unexpected keyword arguments: " * join(keys(kwargs), ", ")
-        )
+        _error("Unexpected keyword arguments: " * join(keys(kwargs), ", "))
     end
     return HereAndNowInfo(info)
 end
@@ -34,7 +32,8 @@ function JuMP.add_variable(
     return u
 end
 
-"Set `f(child)` to change the recourse rows of a DHD node for its child node `child`."
+"Set `f(child)` to change the recourse rows of a DHD node for its child node
+`child`."
 function parameterize_child(f::Function, subproblem::JuMP.Model)
     node = get_node(subproblem)
     if node.parameterize_child !== nothing

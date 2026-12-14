@@ -24,7 +24,12 @@ struct ScenarioTree{T}
 end
 
 "A scenario tree node without children or variables yet."
-function _scenario_tree_node(node::Node{T}, noise, next_node, probability) where {T}
+function _scenario_tree_node(
+    node::Node{T},
+    noise,
+    next_node,
+    probability,
+) where {T}
     return ScenarioTreeNode(
         node,
         noise,
@@ -62,7 +67,8 @@ function add_node_to_scenario_tree(
             # One copy per child, so the recourse sees the next node.
             for child in node.children
                 p = p_noise * child.probability
-                scenario_node = _scenario_tree_node(node, noise.term, child.term, p)
+                scenario_node =
+                    _scenario_tree_node(node, noise.term, child.term, p)
                 add_node_to_scenario_tree(
                     scenario_node.children,
                     pg,
@@ -73,7 +79,8 @@ function add_node_to_scenario_tree(
                 push!(parent, scenario_node)
             end
         else
-            scenario_node = _scenario_tree_node(node, noise.term, nothing, p_noise)
+            scenario_node =
+                _scenario_tree_node(node, noise.term, nothing, p_noise)
             for child in node.children
                 add_node_to_scenario_tree(
                     scenario_node.children,

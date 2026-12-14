@@ -1,4 +1,5 @@
-"One recourse copy in the joint model: its noise and child, variable map, rows, stage cost and cost-to-go."
+"One recourse copy in the joint model: its noise and child, variable map, rows,
+stage cost and cost-to-go."
 mutable struct RecourseCopy
     noise::Noise
     # Index of the noise term in node.noise_terms.
@@ -28,34 +29,43 @@ end
 "Return true if `node` has here-and-now variables."
 is_dhd(node::Node) = node.dhd !== nothing
 
-"Return true if the DHD `node` has more than one child, so each copy needs its own child's cost-to-go."
+"Return true if the DHD `node` has more than one child, so each copy needs its
+own child's cost-to-go."
 _needs_per_child_cuts(node::Node) = is_dhd(node) && length(node.children) > 1
 
-"Error unless the children of the DHD `node` are DHD nodes with probabilities summing to 1."
+"Error unless the children of the DHD `node` are DHD nodes with probabilities
+summing to 1."
 function _check_dhd_children(model::PolicyGraph, node::Node)
     if isempty(node.children)
         return
     end
     total = sum(child.probability for child in node.children)
     if !isapprox(total, 1.0; atol = 1e-8)
-        error("The child probabilities of DHD node $(node.index) sum to $total, not 1.")
+        error(
+            "The child probabilities of DHD node $(node.index) sum to $total, not 1.",
+        )
     end
     for child in node.children
         # Here-and-now variables, since the children are not expanded yet.
         if isempty(model[child.term].here_and_now)
-            error("DHD node $(node.index) has the HD child $(child.term), but the children of a DHD node must be DHD nodes.")
+            error(
+                "DHD node $(node.index) has the HD child $(child.term), but the children of a DHD node must be DHD nodes.",
+            )
         end
     end
     return
 end
 
-"Pairs (child, noise) of the recourse copies of `node`, with child = nothing at a leaf."
-function _copy_indicies(node::Node)
-    children = isempty(node.children) ? [nothing] : collect(eachindex(node.children))
+"Pairs (child, noise) of the recourse copies of `node`, with child = nothing at
+a leaf."
+function _copy_indices(node::Node)
+    children =
+        isempty(node.children) ? [nothing] : collect(eachindex(node.children))
     return [(j, l) for j in children for l in eachindex(node.noise_terms)]
 end
 
-"Parameterize the template for the noise `term` and, if given, the child at position `child`."
+"Parameterize the template for the noise `term` and, if given, the child at
+position `child`."
 function _parameterize_copy!(node::Node, term, child::Union{Nothing,Int})
     node.parameterize(term)
     if child !== nothing && node.parameterize_child !== nothing
@@ -106,25 +116,34 @@ function _check_unchanged(con, obj, first_stage_constraints)
     return
 end
 
-"Error if `parameterize` changed a first-stage row recorded when the joint subproblem was built."
+"Error if `parameterize` changed a first-stage row recorded when the joint
+subproblem was built."
 function _check_first_stage_unchanged(node::Node)
     for con in keys(node.dhd.first_stage_constraints)
         # Bounds and fixings are changed at every solve.
         if !(JuMP.index(con) isa MOI.ConstraintIndex{MOI.VariableIndex})
-            _check_unchanged(con, JuMP.constraint_object(con), node.dhd.first_stage_constraints)
+            _check_unchanged(
+                con,
+                JuMP.constraint_object(con),
+                node.dhd.first_stage_constraints,
+            )
         end
     end
     return
 end
 
-"Return the rows of the template that have a recourse variable for some child and noise term."
+"Return the rows of the template that have a recourse variable for some child
+and noise term."
 function _recourse_rows(node::Node, first_stage)
     rows = Set{JuMP.ConstraintRef}()
-    for (j, l) in _copy_indicies(node)
+    for (j, l) in _copy_indices(node)
         _parameterize_copy!(node, node.noise_terms[l].term, j)
         for (F, S) in JuMP.list_of_constraint_types(node.subproblem)
             for con in JuMP.all_constraints(node.subproblem, F, S)
-                if !_is_first_stage(JuMP.constraint_object(con).func, first_stage)
+                if !_is_first_stage(
+                    JuMP.constraint_object(con).func,
+                    first_stage,
+                )
                     push!(rows, con)
                 end
             end
@@ -138,7 +157,9 @@ by building a joint subproblem with recourse copies for each noise term."
 function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
     if isempty(node.here_and_now)
         if node.parameterize_child !== nothing
-            error("`SDDP.parameterize_child` needs here-and-now variables in node $(node.index).")
+            error(
+                "`SDDP.parameterize_child` needs here-and-now variables in node $(node.index).",
+            )
         end
         return
     end
@@ -162,13 +183,14 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
         first_stage[u] = @variable(joint, base_name = name(u))
     end
 
-    # A row is first-stage if it has no recourse variable for any child and noise term.
+    # A row is first-stage if it has no recourse variable for any child and
+    # noise term.
     recourse_rows = _recourse_rows(node, first_stage)
 
     # Recourse copies are created for each child and noise term.
     first_stage_constraints = Dict{JuMP.ConstraintRef,Any}()
     recourse_copies = RecourseCopy[]
-    for (k, (j, l)) in enumerate(_copy_indicies(node))
+    for (k, (j, l)) in enumerate(_copy_indices(node))
         noise = node.noise_terms[l]
         _parameterize_copy!(node, noise.term, j)
         variables = copy(first_stage)
@@ -198,15 +220,10 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
             end
         end
         C = copy_and_replace_variables(node.stage_objective, variables)
-        push!(recourse_copies, RecourseCopy(
-            noise,
-            l,
-            j,
-            variables,
-            rows,
-            C,
-            nothing,
-        ))
+        push!(
+            recourse_copies,
+            RecourseCopy(noise, l, j, variables, rows, C, nothing),
+        )
     end
 
     node.dhd = DHDData(
@@ -221,13 +238,13 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
     return
 end
 
-"Parameterize each recourse copy of the joint subproblem with its term in `terms`,
-one per noise term of the node."
+"Parameterize each recourse copy of the joint subproblem with its term in
+`terms`, one per noise term of the node."
 function _reparameterize_recourse_copies!(node::Node, terms::AbstractVector)
     if length(terms) != length(node.noise_terms)
         error(
             "Expected $(length(node.noise_terms)) noise terms, one per noise " *
-            "term of the node, but got $(length(terms))."
+            "term of the node, but got $(length(terms)).",
         )
     end
     joint = node.dhd.joint
@@ -237,7 +254,8 @@ function _reparameterize_recourse_copies!(node::Node, terms::AbstractVector)
         for (k, (con, row)) in enumerate(c.rows)
             c.rows[k] = con => _copy_row!(joint, con, row, c.variables)
         end
-        c.stage_objective = copy_and_replace_variables(node.stage_objective, c.variables)
+        c.stage_objective =
+            copy_and_replace_variables(node.stage_objective, c.variables)
     end
     _set_joint_objective!(node)
     return
@@ -248,7 +266,7 @@ function _copy_row!(joint::JuMP.Model, con, row, variables)
     obj = JuMP.constraint_object(con)
     f = copy_and_replace_variables(obj.func, variables)
     if f isa JuMP.GenericAffExpr &&
-        obj.set isa Union{MOI.EqualTo,MOI.GreaterThan,MOI.LessThan}
+       obj.set isa Union{MOI.EqualTo,MOI.GreaterThan,MOI.LessThan}
         # Change an affine row in place, so the solver keeps its model.
         for x in keys(JuMP.constraint_object(row).func.terms)
             if !haskey(f.terms, x)

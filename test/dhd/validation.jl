@@ -63,8 +63,13 @@ function _path_cost(model, children, path, probability)
 end
 
 "Check that `dhd()` matches `reference()` and that training finds the optimum."
-function _validate(dhd, reference;
-    iteration_limit, optimizer = HiGHS.Optimizer, kwargs...)
+function _validate(
+    dhd,
+    reference;
+    iteration_limit,
+    optimizer = HiGHS.Optimizer,
+    kwargs...,
+)
     exact = _exact(reference(); optimizer)
     @test _exact(dhd(); optimizer) ≈ exact rtol = 1e-6
     model = dhd()
@@ -76,7 +81,9 @@ end
 
 "Every sequence of noise terms over T stages, as `(node, noise)` pairs."
 function _all_paths(Ω, T)
-    return vec([collect(enumerate(ω)) for ω in Iterators.product(fill(Ω, T)...)])
+    return vec([
+        collect(enumerate(ω)) for ω in Iterators.product(fill(Ω, T)...)
+    ])
 end
 
 "Every path of the acyclic graph of `model`, as `(node, noise)` pairs."
@@ -131,7 +138,10 @@ function test_batteries()
 end
 
 function _markovian_hydro_split_optimum()
-    det = SDDP.deterministic_equivalent(Hydro.markovian_hydro_split(), HiGHS.Optimizer)
+    det = SDDP.deterministic_equivalent(
+        Hydro.markovian_hydro_split(),
+        HiGHS.Optimizer,
+    )
     set_silent(det)
     optimize!(det)
     return objective_value(det)
@@ -156,7 +166,8 @@ function test_markovian_hydro_cut_sharing()
     # Shared cuts give every node of a stage its exact cut in one iteration.
     model = Hydro.markovian_hydro_dhd()
     SDDP.train(model; iteration_limit = 1, print_level = 0)
-    @test SDDP.calculate_bound(model) ≈ _markovian_hydro_split_optimum() rtol = 1e-6
+    @test SDDP.calculate_bound(model) ≈ _markovian_hydro_split_optimum() rtol =
+        1e-6
     return
 end
 
@@ -176,7 +187,7 @@ function test_portfolio_quadrature()
     ȳ = sum(P .* Y)
     cov = sum(P[k] * (Y[k] - ȳ) * (Y[k] - ȳ)' for k in eachindex(P))
     @test length(Ω) == 9
-    @test ȳ ≈ (μ .- σ .^2 ./ 2) .* Δt atol = 1e-12
+    @test ȳ ≈ (μ .- σ .^ 2 ./ 2) .* Δt atol = 1e-12
     @test cov ≈ Δt .* σ .* C .* σ' atol = 1e-12
 end
 
@@ -195,17 +206,33 @@ function test_portfolio_one_period_references()
     @test minimum(f, grid) ≈ m rtol = 1e-8
     @test m < 1
     # Two correlated assets: Newton's minimizer is stable.
-    Ω2, P2 = Portfolio.gbm_returns(3; μ = [0.08, 0.05], σ = [0.2, 0.15], C = [1 0.5; 0.5 1])
+    Ω2, P2 = Portfolio.gbm_returns(
+        3;
+        μ = [0.08, 0.05],
+        σ = [0.2, 0.15],
+        C = [1 0.5; 0.5 1],
+    )
     m2, U2 = Portfolio.one_period_optimum(Ω2, P2)
     f2(U) = sum(p * exp(-ρ * (R' * U)) for (R, p) in zip(Ω2, P2))
-    @test all(f2(U2 + d) >= m2 for d in ([1e-3, 0], [-1e-3, 0], [0, 1e-3], [0, -1e-3]))
-    # The tangent loss lies below exp(ρ u) / ρ and touches it at each tangent point.
-    @test all(Portfolio.tangent_loss(u) <= exp(ρ * u) / ρ + 1e-12 for u in -3:0.01:3)
-    @test all(Portfolio.tangent_loss(a) ≈ exp(ρ * a) / ρ for a in Portfolio.TANGENTS)
+    @test all(
+        f2(U2 + d) >= m2 for d in ([1e-3, 0], [-1e-3, 0], [0, 1e-3], [0, -1e-3])
+    )
+    # The tangent loss lies below exp(ρ u) / ρ and touches it at each tangent
+    # point.
+    @test all(
+        Portfolio.tangent_loss(u) <= exp(ρ * u) / ρ + 1e-12 for u in -3:0.01:3
+    )
+    @test all(
+        Portfolio.tangent_loss(a) ≈ exp(ρ * a) / ρ for a in Portfolio.TANGENTS
+    )
     for X in -1.0:0.5:1.0
         v, U_lp = Portfolio.one_period_lp_optimum(Ω, P, X)
-        f_lp(U) = sum(p * Portfolio.tangent_loss(-X - only(R) * U) for (R, p) in zip(Ω, P))
-        # The breakpoint minimum is exact, so a grid can only match it from above.
+        f_lp(U) = sum(
+            p * Portfolio.tangent_loss(-X - only(R) * U) for
+            (R, p) in zip(Ω, P)
+        )
+        # The breakpoint minimum is exact, so a grid can only match it from
+        # above.
         @test f_lp(U_lp) ≈ v
         @test minimum(f_lp, grid) >= v - 1e-12
         @test minimum(f_lp, grid) ≈ v atol = 1e-4
@@ -216,7 +243,8 @@ function test_portfolio_one_period_references()
 end
 
 function test_portfolio_lp_last_node()
-    # With T = 1, the joint subproblem is the whole one-period problem, with no cuts.
+    # With T = 1, the joint subproblem is the whole one-period problem, with no
+    # cuts.
     Ω, P = Portfolio.gbm_returns(5)
     model = Portfolio.portfolio_dhd(; T = 1, returns = (Ω, P))
     node = model[1]
@@ -233,12 +261,18 @@ function test_portfolio_lp_last_node()
         @test joint.objective ≈ v(X) rtol = 1e-8
         # The commited holding attains that minimum.
         u = only(values(joint.here_and_now)) # Might not be unique here.
-        f_lp(U) = sum(p * Portfolio.tangent_loss(-X - only(R) * U) for (R, p) in zip(Ω, P))
+        f_lp(U) = sum(
+            p * Portfolio.tangent_loss(-X - only(R) * U) for
+            (R, p) in zip(Ω, P)
+        )
         @test f_lp(u) ≈ v(X) rtol = 1e-8
         @test abs(u) < Portfolio.U_MAX
-        # The dual of x.in lies between the left and right slopes of v, i.e. subgradient.
+        # The dual of x.in lies between the left and right slopes of v, i.e.
+        # subgradient.
         h = 1e-6
-        @test (v(X) - v(X - h)) / h - 1e-6 <= joint.duals[:x] <= (v(X + h) - v(X)) / h + 1e-6
+        @test (v(X) - v(X - h)) / h - 1e-6 <=
+              joint.duals[:x] <=
+              (v(X + h) - v(X)) / h + 1e-6
     end
     @test SDDP.calculate_bound(model) ≈ v(Portfolio.WEALTH_0) rtol = 1e-8
     return
@@ -254,7 +288,8 @@ function test_portfolio_lp_dh_aug()
         push!(optima, dhd)
     end
     # With one period, both match the breakpoint reference.
-    @test optima[1] ≈ first(Portfolio.one_period_lp_optimum(Ω, P, Portfolio.WEALTH_0))
+    @test optima[1] ≈
+          first(Portfolio.one_period_lp_optimum(Ω, P, Portfolio.WEALTH_0))
     # More periods can never hurt.
     @test optima[3] <= optima[2] <= optima[1]
     return
@@ -275,12 +310,13 @@ function test_portfolio_lp_below_exp()
     Ω, P = Portfolio.gbm_returns(n)
     m, _ = Portfolio.one_period_optimum(Ω, P)
     exp_value = Portfolio.exact_value(T, m)
-    # Each tangent set contains the previous one, so the tangent loss can only rise.
+    # Each tangent set contains the previous one, so the tangent loss can only
+    # rise.
     tangent_sets = [Portfolio.TANGENTS, collect(-3:0.25:3), collect(-3:0.05:3)]
     optima = [
         # Deterministic equivalent of DHD model.
-        _exact(Portfolio.portfolio_dhd(; T, returns = (Ω, P), tangents))
-        for tangents in tangent_sets
+        _exact(Portfolio.portfolio_dhd(; T, returns = (Ω, P), tangents)) for
+        tangents in tangent_sets
     ]
     @test optima[1] <= optima[2] <= optima[3]
     @test optima[3] <= exp_value # Tangents are upper bounded by exact function.
@@ -289,7 +325,8 @@ function test_portfolio_lp_below_exp()
 end
 
 function test_portfolio_exp_last_node()
-    # With T = 1, the joint subproblem is the whole one-period problem, with no cuts.
+    # With T = 1, the joint subproblem is the whole one-period problem, with no
+    # cuts.
     Ω, P = Portfolio.gbm_returns(5)
     model = Portfolio.portfolio_dhd(;
         T = 1,
@@ -350,7 +387,8 @@ function test_portfolio_exp_train_default_sampling()
             Dict(:x => X);
             duality_handler = nothing,
         )
-        @test joint.objective <= Portfolio.exact_value(T - t + 1, m; w = X) * (1 + 1e-6)
+        @test joint.objective <=
+              Portfolio.exact_value(T - t + 1, m; w = X) * (1 + 1e-6)
     end
     # The bound cannot exceed the optimum, and no policy can beat it.
     bound, cost = SDDP.calculate_bound(model), _policy_cost(model)
@@ -367,7 +405,12 @@ function test_portfolio_exp_train_historical_sampling()
     m, _ = Portfolio.one_period_optimum(Ω, P)
     # Forward pass goes through every path for better accuracy.
     paths = _all_paths(Ω, T)
-    kwargs = (; T, returns = (Ω, P), tangents = nothing, optimizer = Clarabel.Optimizer)
+    kwargs = (;
+        T,
+        returns = (Ω, P),
+        tangents = nothing,
+        optimizer = Clarabel.Optimizer,
+    )
     exact = _validate(
         () -> Portfolio.portfolio_dhd(; kwargs...),
         () -> Portfolio.portfolio_dh_aug(; kwargs...);
@@ -393,7 +436,8 @@ function test_portfolio_two_assets()
         () -> Portfolio.portfolio_dh_aug(; T, returns);
         iteration_limit = 300,
     )
-    # Exponential_loss: trainig finds the DH-aug optimum, which is Newton's closed form.
+    # Exponential_loss: trainig finds the DH-aug optimum, which is Newton's
+    # closed form.
     m, _ = Portfolio.one_period_optimum(returns...)
     paths = _all_paths(first(returns), T)
     kwargs = (; T, returns, tangents = nothing, optimizer = Clarabel.Optimizer)
@@ -419,12 +463,12 @@ function test_portfolio_out_of_sample()
     function lognormal_sampler()
         return SDDP.OutOfSampleMonteCarlo(
             model;
-            use_insample_transition = true
+            use_insample_transition = true,
         ) do node
             return [
                 SDDP.Noise(
                     [exp((μ - σ^2 / 2) * Δt + σ * sqrt(Δt) * randn()) - 1],
-                    0.01 # Probability.
+                    0.01, # Probability.
                 ) for _ in 1:100
             ]
         end
@@ -451,7 +495,12 @@ function test_portfolio_out_of_sample()
         @test joint.objective <= V * (1 + 1e-6)
     end
     # Simulate the policy on fresh returns that no joint subproblem has seen.
-    sims = SDDP.simulate(model, 20, [:x, :u]; sampling_scheme = lognormal_sampler())
+    sims = SDDP.simulate(
+        model,
+        20,
+        [:x, :u];
+        sampling_scheme = lognormal_sampler(),
+    )
     for sim in sims
         for s in sim
             R, u, x = only(s[:noise_term]), only(s[:u]), s[:x]
@@ -469,7 +518,8 @@ function test_portfolio_out_of_sample()
         end
         # The terminal cost is the loss at the realized final wealth.
         x_T = sim[end][:x].out
-        @test sim[end][:stage_objective] ≈ Portfolio.tangent_loss(-x_T) atol = 1e-9
+        @test sim[end][:stage_objective] ≈ Portfolio.tangent_loss(-x_T) atol =
+            1e-9
     end
     return
 end
@@ -481,7 +531,7 @@ function _cut_file_models(T)
         T,
         returns = (Ω, P),
         tangents = nothing,
-        optimizer = Clarabel.Optimizer
+        optimizer = Clarabel.Optimizer,
     )
     model = build()
     Random.seed!(1)
@@ -519,7 +569,8 @@ function test_portfolio_exp_cut_file_round_trip()
                   joint_objective(model, t, X) rtol = 1e-6
         end
     end
-    @test SDDP.calculate_bound(new_model) ≈ SDDP.calculate_bound(model) rtol = 1e-6
+    @test SDDP.calculate_bound(new_model) ≈ SDDP.calculate_bound(model) rtol =
+        1e-6
     return
 end
 
@@ -572,7 +623,8 @@ function test_portfolio_markov_tauchen_hussey()
     # With many nodes, the conditional mean is that of the AR(1).
     Y, transitions = Portfolio.tauchen_hussey(3, 21)
     for j in (6, 11, 16)
-        @test sum(transitions[3][j, :] .* Y[3]) ≈ μ + a * (Y[2][j] - μ) rtol = 1e-8
+        @test sum(transitions[3][j, :] .* Y[3]) ≈ μ + a * (Y[2][j] - μ) rtol =
+            1e-8
     end
     # With a = 0, y is i.i.d. and every row is the weights.
     _, transitions = Portfolio.tauchen_hussey(T, N; a = 0.0)
@@ -592,22 +644,38 @@ function test_portfolio_markov_deterministic_rate()
     A = [Portfolio.money_growth(only(y)) for y in first(rates)]
     for w in (0.0, 0.5)
         exact = Portfolio.optimum_with_deterministic_rate(A, returns...; w)
-        kwargs = (; T, M, rates, returns, w, tangents = nothing, optimizer = Clarabel.Optimizer)
-        for build in (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
-            @test _exact(build(; kwargs...); optimizer = Clarabel.Optimizer) ≈ exact rtol = 1e-6
+        kwargs = (;
+            T,
+            M,
+            rates,
+            returns,
+            w,
+            tangents = nothing,
+            optimizer = Clarabel.Optimizer,
+        )
+        for build in
+            (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
+            @test _exact(build(; kwargs...); optimizer = Clarabel.Optimizer) ≈
+                  exact rtol = 1e-6
         end
     end
     return
 end
 
 function test_portfolio_markov_last_node()
-    # At the last stage, the joint subproblem has no cuts, and its value depends on the rate.
+    # At the last stage, the joint subproblem has no cuts, and its value depends
+    # on the rate.
     T, N, M = 3, 3, 5
     Ω, P = Portfolio.gbm_returns(M)
     rates = Portfolio.tauchen_hussey(T, N)
     model = Portfolio.portfolio_markov_dhd(;
-        T, N, M, rates, returns = (Ω, P),
-        tangents = nothing, optimizer = Clarabel.Optimizer,
+        T,
+        N,
+        M,
+        rates,
+        returns = (Ω, P),
+        tangents = nothing,
+        optimizer = Clarabel.Optimizer,
     )
     ρ = Portfolio.RHO
     holdings = Float64[]
@@ -629,7 +697,8 @@ function test_portfolio_markov_last_node()
         end
         push!(holdings, only(U))
     end
-    # A higher rate leaves a smaller excess return, so less is held in the stock.
+    # A higher rate leaves a smaller excess return, so less is held in the
+    # stock.
     @test issorted(holdings; rev = true)
     return
 end
@@ -638,11 +707,22 @@ function test_portfolio_markov_two_periods()
     T, N, M = 2, 3, 5
     returns = Portfolio.gbm_returns(M)
     rates = Portfolio.tauchen_hussey(T, N)
-    kwargs = (; T, M, rates, returns, tangents = nothing, optimizer = Clarabel.Optimizer)
+    kwargs = (;
+        T,
+        M,
+        rates,
+        returns,
+        tangents = nothing,
+        optimizer = Clarabel.Optimizer,
+    )
     for w in (0.0, 0.5)
         exact, _ = Portfolio.two_period_optimum(rates, returns; w)
-        for build in (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
-            @test _exact(build(; kwargs..., w); optimizer = Clarabel.Optimizer) ≈ exact rtol = 1e-6
+        for build in
+            (Portfolio.portfolio_markov_dhd, Portfolio.portfolio_markov_split)
+            @test _exact(
+                build(; kwargs..., w);
+                optimizer = Clarabel.Optimizer,
+            ) ≈ exact rtol = 1e-6
         end
     end
     # Training on every path finds the optimum and its first holding.
@@ -726,22 +806,31 @@ function test_portfolio_markov_multi_cut_reweighting()
     Y, transitions = Portfolio.tauchen_hussey(T, N)
     Ω, _ = Portfolio.gbm_returns(M)
     model = Portfolio.portfolio_markov_dhd(; T, N, M)
-    SDDP.train(model; iteration_limit = 200, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    SDDP.train(
+        model;
+        iteration_limit = 200,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+    )
     function solve(j; kwargs...)
         return SDDP.solve_joint_subproblem(
             model,
             model[(2, j)],
             Dict(:x => 0.1);
             duality_handler = nothing,
-            kwargs...
+            kwargs...,
         ).objective
     end
-    # The trained probabilities and growth factor reproduce the default joint solve.
+    # The trained probabilities and growth factor reproduce the default joint
+    # solve.
     for j in 1:N
         A = Portfolio.money_growth(Y[2][j])
         noise_terms = [(R = ω, A) for ω in Ω]
-        @test solve(j; child_probabilities = transitions[3][j, :], noise_terms) ≈
-              solve(j) rtol = 1e-8
+        @test solve(
+            j;
+            child_probabilities = transitions[3][j, :],
+            noise_terms,
+        ) ≈ solve(j) rtol = 1e-8
     end
     # Shared cuts give every parent the same problem at an off-grid rate.
     y = (Y[2][1] + Y[2][2]) / 2

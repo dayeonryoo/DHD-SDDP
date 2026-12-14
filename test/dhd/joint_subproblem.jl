@@ -16,7 +16,8 @@ function runtests()
     return
 end
 
-"Small DHD model with one state, one here-and-now variable, and three noise terms."
+"Small DHD model with one state, one here-and-now variable, and three noise
+terms."
 function _small_model(; Ω = [1.0, 2.0, 3.0])
     return SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
         @variable(sp, 0 <= x <= 10, SDDP.State, initial_value = 5.0)
@@ -46,7 +47,8 @@ function test_expansion_sizes()
     dhd = node.dhd
     @test length(dhd.first_stage) == 2 # x.in and ub
     @test length(dhd.recourse_copies) == 3 # number of noises
-    @test num_variables(dhd.joint) == 2 + 4 * 3 # first stage + (x.out, ua, noise, θ) x #noise
+    # The first stage, and x.out, ua, the noise and θ for each noise term.
+    @test num_variables(dhd.joint) == 2 + 4 * 3
     @test [c.noise.term for c in dhd.recourse_copies] == [1.0, 2.0, 3.0]
     @test all(c.noise.probability == 1/3 for c in dhd.recourse_copies)
     return
@@ -128,7 +130,8 @@ function test_parameterize_modifies_first_stage_error()
     return
 end
 
-"One-stage DHD model whose noise sets the coefficient `a` of ua and the right-hand side `d` of `demand`."
+"One-stage DHD model whose noise sets the coefficient `a` of ua and the
+right-hand side `d` of `demand`."
 function _demand_model(Ω)
     return SDDP.LinearPolicyGraph(;
         stages = 1,
@@ -335,7 +338,7 @@ function _simple_hydro(; dhd::Bool)
     return SDDP.LinearPolicyGraph(;
         stages = dhd ? 1 : 2,
         lower_bound = 0.0,
-        optimizer = HiGHS.Optimizer
+        optimizer = HiGHS.Optimizer,
     ) do sp, node
         @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
         if dhd
@@ -356,13 +359,16 @@ function _simple_hydro(; dhd::Bool)
         @variable(sp, w_inflow)
         SDDP.parameterize(ω -> fix(w_inflow, ω), sp, [2.0, 3.0])
         @constraint(sp, thermal + u_hydro == 9 - u_unmet_demand)
-        @constraint(sp, x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow)
+        @constraint(
+            sp,
+            x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow
+        )
         @stageobjective(sp, 500 * u_unmet_demand + 20 * thermal)
     end
 end
 
 function test_simple_hydro_one_stage_value()
-    node = _simple_hydro(dhd = true)[1]
+    node = _simple_hydro(; dhd = true)[1]
     joint = node.dhd.joint
     fix(node.dhd.first_stage[node.subproblem[:x_storage].in], 6.0)
     set_optimizer(joint, HiGHS.Optimizer)
@@ -370,7 +376,10 @@ function test_simple_hydro_one_stage_value()
     optimize!(joint)
     @test objective_value(joint) ≈ 20
     @test value(node.dhd.first_stage[node.subproblem[:u_thermal]]) ≈ 1
-    det = SDDP.deterministic_equivalent(_simple_hydro(dhd = false), HiGHS.Optimizer)
+    det = SDDP.deterministic_equivalent(
+        _simple_hydro(; dhd = false),
+        HiGHS.Optimizer,
+    )
     set_silent(det)
     optimize!(det)
     @test objective_value(det) ≈ objective_value(joint)

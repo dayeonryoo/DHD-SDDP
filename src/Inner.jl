@@ -646,8 +646,8 @@ function InnerPolicyGraph(
             JuMP.VariableRef[],
             # Child hook. Nothing for HD nodes.
             nothing,
-            # DHD data. Empty for HD nodes.
-            nothing
+            # DHD data. Nothing for HD nodes.
+            nothing,
         )
         subproblem.ext[:sddp_policy_graph] = policy_graph
         policy_graph.nodes[node_index] = subproblem.ext[:sddp_node] = node

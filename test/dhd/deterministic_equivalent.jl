@@ -90,7 +90,7 @@ function test_siblings_share_here_and_now()
     # 2 equality constraints in each of 6 tree nodes: 2 * 6.
     # 4 linking constraints (node 2's x.in == node 1's x.out).
     # Non-anticipativity for root and each node-1 copy: 3.
-    @test num_constraints(det, F, S) == 2 * 6 + 4 + 3.
+    @test num_constraints(det, F, S) == 2 * 6 + 4 + 3.0
     return
 end
 
@@ -102,7 +102,8 @@ function test_matches_dh_aug()
               objective_value(_solve_deterministic_equivalent(dh_aug))
     end
     # The tutorial's decision-hazard model has optimum = 410.
-    det = _solve_deterministic_equivalent(_simple_hydro(; stages = 4, dhd = true))
+    det =
+        _solve_deterministic_equivalent(_simple_hydro(; stages = 4, dhd = true))
     @test objective_value(det) ≈ 410
     return
 end
@@ -114,7 +115,7 @@ function test_fresh_model_error()
         ErrorException(
             "Unable to formulate deterministic equivalent: " *
             "Here-and-now variables were fixed by an earlier solve. " *
-            "Can only form deterministic equivalent on a fresh model."
+            "Can only form deterministic equivalent on a fresh model.",
         ),
         SDDP.deterministic_equivalent(model, HiGHS.Optimizer)
     )
@@ -151,7 +152,8 @@ end
 
 function test_recourse_sees_child()
     for (sell, value) in [([0.8, 0.8], 4.25), ([0.0, 0.8], 5.0)]
-        det = SDDP.deterministic_equivalent(_child_model(; sell), HiGHS.Optimizer)
+        det =
+            SDDP.deterministic_equivalent(_child_model(; sell), HiGHS.Optimizer)
         set_silent(det)
         optimize!(det)
         @test objective_value(det) ≈ value

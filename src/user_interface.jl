@@ -660,9 +660,10 @@ mutable struct Node{T}
     incoming_state_bounds::Dict{Symbol,Tuple{Float64,Float64,Bool}}
     # Here-and-now variables. Empty for HD nodes.
     here_and_now::Vector{JuMP.VariableRef}
-    # Hook that changes the recourse rows for a child node. Nothing for HD nodes.
+    # Hook that changes the recourse rows for a child node. Nothing for HD
+    # nodes.
     parameterize_child::Union{Nothing,Function}
-    # DHD data. Empty for HD nodes.
+    # DHD data. Nothing for HD nodes.
     dhd::Any
 end
 
@@ -1001,8 +1002,8 @@ function PolicyGraph(
             JuMP.VariableRef[],
             # Child hook. Nothing for HD nodes.
             nothing,
-            # DHD data. Empty for HD nodes.
-            nothing
+            # DHD data. Nothing for HD nodes.
+            nothing,
         )
         subproblem.ext[:sddp_policy_graph] = policy_graph
         policy_graph.nodes[node_index] = subproblem.ext[:sddp_node] = node

@@ -1783,7 +1783,8 @@ function evaluate(
     controls_to_record = Symbol[],
 ) where {T}
     if is_dhd(rule.node)
-        # First the here-and-now rule, then the recourse rule for `noise` and `child`.
+        # First the here-and-now rule, then the recourse rule for `noise` and
+        # `child`.
         ret = solve_dhd_node(
             rule.model,
             rule.node,

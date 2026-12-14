@@ -15,12 +15,13 @@ function runtests()
     return
 end
 
-"Two-stage DHD model with one state, one here-and-now variable, one recourse variable, and two noise terms."
+"Two-stage DHD model with one state, one here-and-now variable, one recourse
+variable, and two noise terms."
 function _two_stage_model(;
     sense = :Min,
     lower_bound = 0.0,
     upper_bound = Inf,
-    P = [0.2, 0.8]
+    P = [0.2, 0.8],
 )
     return SDDP.LinearPolicyGraph(;
         stages = 2,
@@ -44,7 +45,8 @@ function test_one_theta_per_copy()
     thetas = [c.theta for c in node.dhd.recourse_copies]
     @test length(unique(thetas)) == 2
     @test all(owner_model(theta) === joint for theta in thetas)
-    @test owner_model(SDDP.bellman_term(node.bellman_function)) === node.subproblem
+    @test owner_model(SDDP.bellman_term(node.bellman_function)) ===
+          node.subproblem
     # First stage: x.in and ub. Each copy: x.out, ua, w and theta.
     @test num_variables(joint) == 2 + 2 * 4
     return
@@ -63,7 +65,7 @@ function test_theta_bounds_max()
     node = _two_stage_model(;
         sense = :Max,
         lower_bound = -Inf,
-        upper_bound = 10.0
+        upper_bound = 10.0,
     )[1]
     for c in node.dhd.recourse_copies
         @test !has_lower_bound(c.theta)
@@ -97,7 +99,14 @@ end
 "Add the cut θ ≥ height - slope (x' - point) to `node` and return it."
 function _add_test_cut(node; height = 10.0, slope = -2.0, point = 3.0)
     V = node.bellman_function.global_theta
-    SDDP._add_cut(V, height, Dict(:x => slope), Dict(:x => point), nothing, nothing)
+    SDDP._add_cut(
+        V,
+        height,
+        Dict(:x => slope),
+        Dict(:x => point),
+        nothing,
+        nothing,
+    )
     return last(V.cuts)
 end
 
@@ -107,9 +116,10 @@ function test_cut_added_to_template_and_copies()
     @test num_constraints(node.subproblem, F, S) == 0
     @test num_constraints(node.dhd.joint, F, S) == 0
     cut = _add_test_cut(node)
-    @test num_constraints(node.subproblem, F, S) == 1 # one cut for template
-    @test num_constraints(node.dhd.joint, F, S) == 2  # one cut for each recourse copy
-    @test length(node.dhd.cut_constraints[cut]) == 2  # one row per recourse copy
+    # One cut in the template, and one row for each recourse copy.
+    @test num_constraints(node.subproblem, F, S) == 1
+    @test num_constraints(node.dhd.joint, F, S) == 2
+    @test length(node.dhd.cut_constraints[cut]) == 2
     return
 end
 
@@ -132,7 +142,7 @@ function test_cut_sense_max()
     node = _two_stage_model(;
         sense = :Max,
         lower_bound = -Inf,
-        upper_bound = 10.0
+        upper_bound = 10.0,
     )[1]
     _add_test_cut(node)
     joint = node.dhd.joint
@@ -141,7 +151,8 @@ function test_cut_sense_max()
     return
 end
 
-"The model of `_two_stage_model`, whose first node has two children with probabilities `p`."
+"The model of `_two_stage_model`, whose first node has two children with
+probabilities `p`."
 function _two_child_model(; p = [0.3, 0.7])
     return SDDP.MarkovianPolicyGraph(;
         transition_matrices = [ones(1, 1), reshape(p, 1, 2)],
@@ -166,7 +177,7 @@ function _add_test_multi_cut(node; p = [0.3, 0.7])
         p,
         [10.0, 20.0][1:length(p)],
         [Dict(:x => -2.0), Dict(:x => -1.0)][1:length(p)],
-        0.0
+        0.0,
     )
     return
 end
@@ -214,8 +225,9 @@ function test_multi_cut_template_link()
     link = node.dhd.template_link
     f = constraint_object(link).func
     @test coefficient(f, node.bellman_function.global_theta.theta) == 1.0
-    @test [coefficient(f, V.theta) for V in node.bellman_function.local_thetas] ==
-          [-0.3, -0.7]
+    @test [
+        coefficient(f, V.theta) for V in node.bellman_function.local_thetas
+    ] == [-0.3, -0.7]
     @test normalized_rhs(link) == 0.0
     return
 end
@@ -247,7 +259,9 @@ function test_multi_cut_extra_local_error()
     node = _two_stage_model()[1]
     SDDP._add_locals_if_necessary(node, node.bellman_function, 2)
     @test_throws(
-        ErrorException("Local cost-to-go 2 of DHD node 1 does not match a child."),
+        ErrorException(
+            "Local cost-to-go 2 of DHD node 1 does not match a child.",
+        ),
         SDDP._add_cut(
             node.bellman_function.local_thetas[2],
             0.0,
@@ -361,12 +375,11 @@ function test_add_all_cuts()
     return
 end
 
-
 "Simple hydro with two DHD stages, or its three-stage DH-aug twin."
 function _two_stage_hydro(; dhd::Bool)
     return SDDP.LinearPolicyGraph(;
         stages = dhd ? 2 : 3,
-        lower_bound = 0.0
+        lower_bound = 0.0,
     ) do sp, t
         @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
         if dhd
@@ -387,7 +400,10 @@ function _two_stage_hydro(; dhd::Bool)
         @variable(sp, w_inflow)
         SDDP.parameterize(ω -> fix(w_inflow, ω), sp, [2.0, 3.0])
         @constraint(sp, thermal + u_hydro == 9 - u_unmet_demand)
-        @constraint(sp, x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow)
+        @constraint(
+            sp,
+            x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow
+        )
         @stageobjective(sp, 500 * u_unmet_demand + 20 * thermal)
     end
 end
@@ -421,7 +437,7 @@ function test_two_stage_hydro_value()
     # Compare the joint solve with SDDP's deterministic equivalent.
     det = SDDP.deterministic_equivalent(
         _two_stage_hydro(; dhd = false),
-        HiGHS.Optimizer
+        HiGHS.Optimizer,
     )
     set_silent(det)
     optimize!(det)
