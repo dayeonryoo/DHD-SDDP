@@ -24,6 +24,17 @@ mutable struct DHDData
     link_probabilities::Vector{Float64}
     # Multi-cut: the template's row θ ≥ ∑ p_i θ_i.
     template_link::Union{Nothing,JuMP.ConstraintRef}
+    # The bounds of each here-and-now variable, which a recourse solve fixes.
+    here_and_now_bounds::Dict{JuMP.VariableRef,Any}
+end
+
+"Return the bounds and fixed value of `x`, with nothing for each one it lacks."
+function _bounds(x::JuMP.VariableRef)
+    return (
+        lower = JuMP.has_lower_bound(x) ? JuMP.lower_bound(x) : nothing,
+        upper = JuMP.has_upper_bound(x) ? JuMP.upper_bound(x) : nothing,
+        fixed = JuMP.is_fixed(x) ? JuMP.fix_value(x) : nothing,
+    )
 end
 
 "Return true if `node` has here-and-now variables."
@@ -234,6 +245,7 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
         Dict{Cut,Vector{JuMP.ConstraintRef}}(),
         Float64[],
         nothing,
+        Dict{JuMP.VariableRef,Any}(u => _bounds(u) for u in node.here_and_now),
     )
     return
 end

@@ -1,10 +1,22 @@
-"Error if a recourse solve has fixed the here-and-now variables of `node`."
-function _throw_if_here_and_now_fixed(node::Node)
-    if any(JuMP.is_fixed, node.here_and_now)
-        throw_detequiv_error(
-            "Here-and-now variables were fixed by an earlier solve. " *
-            "Can only form deterministic equivalent on a fresh model.",
-        )
+"Restore the bounds of the here-and-now variables of `node`, which a recourse
+solve fixes."
+function _restore_here_and_now_bounds!(node::Node)
+    if !is_dhd(node)
+        return
+    end
+    for (u, b) in node.dhd.here_and_now_bounds
+        if b.fixed !== nothing
+            JuMP.fix(u, b.fixed; force = true)
+            continue
+        elseif JuMP.is_fixed(u)
+            JuMP.unfix(u)
+        end
+        if b.lower !== nothing
+            JuMP.set_lower_bound(u, b.lower)
+        end
+        if b.upper !== nothing
+            JuMP.set_upper_bound(u, b.upper)
+        end
     end
     return
 end

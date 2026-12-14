@@ -41,6 +41,16 @@ function _scenario_tree_node(
     )
 end
 
+"Unfix the incoming states of `node`, which every solve fixes."
+function _unfix_incoming_states!(node::Node)
+    for state in values(node.states)
+        if JuMP.is_fixed(state.in)
+            JuMP.unfix(state.in)
+        end
+    end
+    return
+end
+
 function add_node_to_scenario_tree(
     parent::Vector{ScenarioTreeNode{T}},
     pg::PolicyGraph{T},
@@ -60,7 +70,6 @@ function add_node_to_scenario_tree(
     else
         check_time_limit()
     end
-    _throw_if_here_and_now_fixed(node) # Node has lost its here-and-now bounds.
     for noise in node.noise_terms
         p_noise = probability * noise.probability
         if is_dhd(node) && !isempty(node.children)
@@ -263,6 +272,12 @@ function deterministic_equivalent(
     # Step 1: convert the policy graph into a scenario tree.
     if is_cyclic(pg)
         throw_detequiv_error("Cyclic policy graph detected!")
+    end
+    # A solve fixes the incoming states, and the recourse solve of a DHD node
+    # fixes its here-and-now variables.
+    for node in values(pg.nodes)
+        _unfix_incoming_states!(node)
+        _restore_here_and_now_bounds!(node)
     end
     tree = ScenarioTree{T}(ScenarioTreeNode{T}[])
     for child in pg.root_children

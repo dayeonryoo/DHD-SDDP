@@ -108,17 +108,67 @@ function test_matches_dh_aug()
     return
 end
 
-function test_fresh_model_error()
+function test_after_simulate()
     model = _simple_hydro(; stages = 2, dhd = true)
     SDDP.simulate(model, 1)
-    @test_throws(
-        ErrorException(
-            "Unable to formulate deterministic equivalent: " *
-            "Here-and-now variables were fixed by an earlier solve. " *
-            "Can only form deterministic equivalent on a fresh model.",
-        ),
-        SDDP.deterministic_equivalent(model, HiGHS.Optimizer)
-    )
+    u = model[1].subproblem[:u_thermal]
+    @test is_fixed(u) # by the recourse solve.
+    det = _solve_deterministic_equivalent(model)
+    # The bounds of u are restored, so the optimum is that of a fresh model.
+    @test !is_fixed(u) && lower_bound(u) == 0 && upper_bound(u) == 9
+    @test objective_value(det) ≈ 150
+    return
+end
+
+function test_hd_after_simulate()
+    # Thermal costs 20 at stage 1 and 40 at stage 2, so keeping water pays.
+    function build()
+        return SDDP.LinearPolicyGraph(;
+            stages = 2,
+            lower_bound = 0.0,
+            optimizer = HiGHS.Optimizer,
+        ) do sp, t
+            @variable(sp, 0 <= x <= 8, SDDP.State, initial_value = 6)
+            @variable(sp, 0 <= thermal <= 9)
+            @variable(sp, hydro >= 0)
+            @variable(sp, spill >= 0)
+            @variable(sp, w)
+            SDDP.parameterize(ω -> fix(w, ω), sp, [2.0, 3.0])
+            @constraint(sp, thermal + hydro == 9)
+            @constraint(sp, x.out == x.in - hydro - spill + w)
+            @stageobjective(sp, 20 * t * thermal)
+        end
+    end
+    fresh = objective_value(_solve_deterministic_equivalent(build()))
+    # Without cuts, the simulation empties the reservoir at stage 1, and fixes
+    # x.in of stage 2 at 0.
+    model = build()
+    SDDP.simulate(model, 1)
+    @test fix_value(model[2].subproblem[:x].in) == 0
+    @test objective_value(_solve_deterministic_equivalent(model)) ≈ fresh
+    @test !is_fixed(model[2].subproblem[:x].in)
+    return
+end
+
+function test_fixed_here_and_now()
+    # u is fixed in the builder, so it stays fixed at 3 after a simulation.
+    model = SDDP.LinearPolicyGraph(;
+        stages = 1,
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, t
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, u == 3, SDDP.HereAndNow)
+        @variable(sp, w)
+        @constraint(sp, x.out == x.in + u - w)
+        SDDP.parameterize(ω -> fix(w, ω), sp, [1.0, 2.0])
+        @stageobjective(sp, u + x.out)
+    end
+    SDDP.simulate(model, 1)
+    det = _solve_deterministic_equivalent(model)
+    @test fix_value(model[1].subproblem[:u]) == 3
+    # u = 3, and x' = 3 - w is 2 or 1.
+    @test objective_value(det) ≈ 3 + 1.5
     return
 end
 
