@@ -798,7 +798,10 @@ function read_cuts_from_file(
             else
                 @constraint(node.subproblem, expr <= 0)
             end
-            _add_link_to_recourse_copies!(node, Vector{Float64}(json_cut), link)
+            p = Vector{Float64}(json_cut)
+            # Record the risk set so that training again does not add it twice.
+            push!(bf.risk_set_cuts, p)
+            _add_link_to_recourse_copies!(node, p, link)
         end
     end
     return

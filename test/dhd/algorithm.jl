@@ -809,6 +809,30 @@ function test_solve_joint_child_probabilities()
     return
 end
 
+function test_train_after_reading_multi_cuts()
+    model = _two_child_model()
+    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    filename = tempname()
+    SDDP.write_cuts_to_file(model, filename)
+    new_model = _two_child_model()
+    SDDP.read_cuts_from_file(new_model, filename)
+    rm(filename)
+    node = new_model[(1, 1)]
+    @test node.bellman_function.risk_set_cuts == Set([[0.5, 0.5]])
+    # Training again keeps the single link read from the file.
+    SDDP.train(
+        new_model;
+        iteration_limit = 1,
+        print_level = 0,
+        cut_type = SDDP.MULTI_CUT,
+        add_to_existing_cuts = true,
+    )
+    @test node.bellman_function.risk_set_cuts == Set([[0.5, 0.5]])
+    @test node.dhd.link_probabilities == [0.5, 0.5]
+    @test SDDP.calculate_bound(new_model) ≈ 5
+    return
+end
+
 function test_train_multi_cut_children_order_error()
     graph = SDDP.Graph(0)
     for i in 1:4
