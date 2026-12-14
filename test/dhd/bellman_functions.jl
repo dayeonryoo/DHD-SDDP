@@ -376,7 +376,7 @@ function test_add_all_cuts()
 end
 
 "Simple hydro with two DHD stages, or its three-stage DH-aug twin."
-function _two_stage_hydro(; dhd::Bool)
+function _simple_hydro(; dhd::Bool)
     return SDDP.LinearPolicyGraph(;
         stages = dhd ? 2 : 3,
         lower_bound = 0.0,
@@ -409,7 +409,7 @@ function _two_stage_hydro(; dhd::Bool)
 end
 
 function test_two_stage_hydro_value()
-    model = _two_stage_hydro(; dhd = true)
+    model = _simple_hydro(; dhd = true)
     set_optimizer(model, HiGHS.Optimizer)
     node = model[1]
     # Manually adding the stage 2 cost-to-go: V(x') = max(0, 140 - 20x').
@@ -436,7 +436,7 @@ function test_two_stage_hydro_value()
     end
     # Compare the joint solve with SDDP's deterministic equivalent.
     det = SDDP.deterministic_equivalent(
-        _two_stage_hydro(; dhd = false),
+        _simple_hydro(; dhd = false),
         HiGHS.Optimizer,
     )
     set_silent(det)

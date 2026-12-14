@@ -15,11 +15,19 @@ function runtests()
     return
 end
 
-"Simple hydro with two DHD stages; `sense = :Max` negates the costs."
-function _two_stage_hydro(; sense = :Min, direct_mode = false)
+"Simple hydro from the examples with `stages` DHD stages, or its DH-aug twin,
+with the costs negated if `sense = :Max`."
+function _simple_hydro(;
+    stages::Int = 2,
+    dhd::Bool = true,
+    Ω = [2.0, 3.0],
+    voll = 500,
+    sense = :Min,
+    direct_mode = false,
+)
     s = sense == :Min ? 1 : -1
     return SDDP.LinearPolicyGraph(;
-        stages = 2,
+        stages = dhd ? stages : stages + 1,
         sense = sense,
         lower_bound = sense == :Min ? 0.0 : -Inf,
         upper_bound = sense == :Min ? Inf : 0.0,
@@ -27,18 +35,29 @@ function _two_stage_hydro(; sense = :Min, direct_mode = false)
         direct_mode = direct_mode,
     ) do sp, t
         @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
-        @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
+        if dhd
+            @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
+            thermal = u_thermal
+        else
+            @variable(sp, 0 <= u_thermal <= 9, SDDP.State, initial_value = 0)
+            thermal = u_thermal.in
+            if t == 1
+                @constraint(sp, x_storage.out == x_storage.in)
+                @stageobjective(sp, 0.0)
+                return
+            end
+        end
         @variable(sp, u_hydro >= 0)
         @variable(sp, u_spill >= 0)
         @variable(sp, u_unmet_demand >= 0)
         @variable(sp, w_inflow)
-        SDDP.parameterize(ω -> fix(w_inflow, ω), sp, [2.0, 3.0])
-        @constraint(sp, u_thermal + u_hydro == 9 - u_unmet_demand)
+        SDDP.parameterize(ω -> fix(w_inflow, ω), sp, Ω)
+        @constraint(sp, thermal + u_hydro == 9 - u_unmet_demand)
         @constraint(
             sp,
             x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow
         )
-        @stageobjective(sp, s * (500 * u_unmet_demand + 20 * u_thermal))
+        @stageobjective(sp, s * (voll * u_unmet_demand + 20 * thermal))
     end
 end
 
@@ -57,7 +76,7 @@ function _add_exact_cut(model; sense = :Min)
 end
 
 function test_joint_optimizer_attached()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     node = model[1]
     joint = node.dhd.joint
     @test MOI.Utilities.state(backend(joint)) == MOI.Utilities.NO_OPTIMIZER
@@ -69,7 +88,7 @@ function test_joint_optimizer_attached()
 end
 
 function test_solve_joint_with_exact_cut()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     node = model[1]
     result = SDDP.solve_joint_subproblem(
@@ -86,7 +105,7 @@ function test_solve_joint_with_exact_cut()
 end
 
 function test_solve_joint_leaf()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     node = model[2]
     handler = SDDP.ContinuousConicDuality()
     # Below 7, one more unit of storage saves 20 of thermal.
@@ -111,7 +130,7 @@ function test_solve_joint_leaf()
 end
 
 function test_solve_joint_without_duals()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     result = SDDP.solve_joint_subproblem(
         model,
@@ -125,7 +144,7 @@ function test_solve_joint_without_duals()
 end
 
 function test_solve_joint_max_dual_sign()
-    model = _two_stage_hydro(; sense = :Max)
+    model = _simple_hydro(; sense = :Max)
     _add_exact_cut(model; sense = :Max)
     result = SDDP.solve_joint_subproblem(
         model,
@@ -139,7 +158,7 @@ function test_solve_joint_max_dual_sign()
 end
 
 function test_solve_joint_counts_solves()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     before = get(model.ext, :total_solves, 0)
     SDDP.solve_joint_subproblem(
         model,
@@ -152,7 +171,7 @@ function test_solve_joint_counts_solves()
 end
 
 function test_solve_joint_infeasible_error()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     # Storage cannot stay non-negative when it starts at -10.
     @test_throws(
         "Unable to solve the joint subproblem of node 2.\n\n" *
@@ -175,7 +194,7 @@ function test_solve_joint_infeasible_error()
 end
 
 function test_solve_joint_unsupported_duality_handler()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     @test_throws(
         ErrorException(
             "`SDDP.LagrangianDuality` is not supported for DHD nodes yet.",
@@ -191,7 +210,7 @@ function test_solve_joint_unsupported_duality_handler()
 end
 
 function test_recourse_fixes_here_and_now()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     node = model[1]
     # x = 6, h = 9 - u, x' = x - h + w, θ = 140 - 20x'
@@ -283,7 +302,7 @@ function test_recourse_first_stage_changed_error()
 end
 
 function test_solve_dhd_node()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     node = model[1]
     for (w, objective) in [(2.0, 160.0), (3.0, 140.0)]
@@ -307,7 +326,7 @@ function test_solve_dhd_node()
 end
 
 function test_solve_dhd_node_counts_solves()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     before = get(model.ext, :total_solves, 0)
     SDDP.solve_dhd_node(
         model,
@@ -323,14 +342,14 @@ function test_solve_dhd_node_counts_solves()
 end
 
 function test_calculate_bound_without_cuts()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     # With only θ ≥ 0, node 1 commits u = 1 to cover the dry case.
     @test SDDP.calculate_bound(model) ≈ 20
     return
 end
 
 function test_calculate_bound_with_exact_cuts()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     @test SDDP.calculate_bound(model) ≈ 150
     # V_1(x) = 270 - 20x near x = 6 (initial storage)
@@ -339,14 +358,14 @@ function test_calculate_bound_with_exact_cuts()
 end
 
 function test_calculate_bound_max()
-    model = _two_stage_hydro(; sense = :Max)
+    model = _simple_hydro(; sense = :Max)
     _add_exact_cut(model; sense = :Max)
     @test SDDP.calculate_bound(model) ≈ -150
     return
 end
 
 function test_calculate_bound_one_solve_per_root_child()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     before = get(model.ext, :total_solves, 0)
     SDDP.calculate_bound(model)
     # One joint solve; an HD node would be solved once per noise.
@@ -382,7 +401,7 @@ function test_calculate_bound_weights_root_children()
 end
 
 function test_forward_pass_path_cost()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     options = SDDP.Options(model, model.initial_root_state)
     for _ in 1:10
@@ -409,7 +428,7 @@ function _forward_pass(model, w)
 end
 
 function test_forward_pass_commits_before_noise()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     _forward_pass(model, 2.0)
     u_dry = value(model[1].subproblem[:u_thermal])
@@ -421,7 +440,7 @@ function test_forward_pass_commits_before_noise()
 end
 
 function test_forward_pass_without_cuts()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     result = _forward_pass(model, 2.0)
     # With only θ ≥ 0, stage 1 commits u1 = 1 and uses all 8 units of water.
     @test value(model[1].subproblem[:u_thermal]) ≈ 1
@@ -433,7 +452,7 @@ function test_forward_pass_without_cuts()
 end
 
 function test_forward_pass_counts_solve()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     options = SDDP.Options(model, model.initial_root_state)
     before = get(model.ext, :total_solves, 0)
     SDDP.forward_pass(model, options, SDDP.DefaultForwardPass())
@@ -461,7 +480,7 @@ function _backward_pass(model, x; kwargs...)
 end
 
 function test_backward_pass_builds_exact_cut()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _backward_pass(model, 6.0)
     # θ ≥ 140 - 20x'.
     cut = only(model[1].bellman_function.global_theta.cuts)
@@ -473,7 +492,7 @@ function test_backward_pass_builds_exact_cut()
 end
 
 function test_backward_pass_flat_cut()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _backward_pass(model, 8.0)
     # With storage > 7, V is flat at 0, so the cut is θ ≥ 0.
     cut = only(model[1].bellman_function.global_theta.cuts)
@@ -484,7 +503,7 @@ function test_backward_pass_flat_cut()
 end
 
 function test_backward_pass_max()
-    model = _two_stage_hydro(; sense = :Max)
+    model = _simple_hydro(; sense = :Max)
     _backward_pass(model, 6.0)
     # θ ≤ -140 + 20x'.
     cut = only(model[1].bellman_function.global_theta.cuts)
@@ -496,7 +515,7 @@ function test_backward_pass_max()
 end
 
 function test_backward_pass_one_solve_per_child()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     before = get(model.ext, :total_solves, 0)
     _backward_pass(model, 6.0)
     # One joint solve; an HD child would be solved once per noise.
@@ -540,7 +559,7 @@ function test_backward_pass_weights_children()
 end
 
 function test_simulate_dhd()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     _add_exact_cut(model)
     sims = SDDP.simulate(model, 10, [:u_thermal, :x_storage])
     for sim in sims
@@ -559,7 +578,7 @@ function test_simulate_dhd()
 end
 
 function test_simulate_dhd_duality_handler_error()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     @test_throws(
         ErrorException(
             "`SDDP.simulate` does not support a `duality_handler` for DHD nodes yet.",
@@ -574,7 +593,7 @@ function test_simulate_dhd_duality_handler_error()
 end
 
 function test_decision_rule_dhd()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     rule = SDDP.DecisionRule(model; node = 2)
     for w in (2.0, 3.0)
         result = SDDP.evaluate(
@@ -594,7 +613,7 @@ function test_decision_rule_dhd()
 end
 
 function test_train_dhd()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     SDDP.train(model; iteration_limit = 2, print_level = 0)
     @test SDDP.termination_status(model) == :iteration_limit
     # The first trial point is below 7, so one iteration finds the exact cut.
@@ -610,7 +629,7 @@ function test_train_dhd()
 end
 
 function test_train_unsupported_options()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     for kwargs in [
         (risk_measure = SDDP.AVaR(0.5),),
         (root_node_risk_measure = SDDP.WorstCase(),),
@@ -665,40 +684,6 @@ function test_train_integer_error()
     return
 end
 
-"Simple hydro from the examples with `stages` DHD stages, or its DH-aug twin."
-function _simple_hydro(; stages::Int, dhd::Bool, Ω = [2.0, 3.0], voll = 500)
-    return SDDP.LinearPolicyGraph(;
-        stages = dhd ? stages : stages + 1,
-        lower_bound = 0.0,
-        optimizer = HiGHS.Optimizer,
-    ) do sp, t
-        @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
-        if dhd
-            @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
-            thermal = u_thermal
-        else
-            @variable(sp, 0 <= u_thermal <= 9, SDDP.State, initial_value = 0)
-            thermal = u_thermal.in
-            if t == 1
-                @constraint(sp, x_storage.out == x_storage.in)
-                @stageobjective(sp, 0.0)
-                return
-            end
-        end
-        @variable(sp, u_hydro >= 0)
-        @variable(sp, u_spill >= 0)
-        @variable(sp, u_unmet_demand >= 0)
-        @variable(sp, w_inflow)
-        SDDP.parameterize(ω -> fix(w_inflow, ω), sp, Ω)
-        @constraint(sp, thermal + u_hydro == 9 - u_unmet_demand)
-        @constraint(
-            sp,
-            x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow
-        )
-        @stageobjective(sp, voll * u_unmet_demand + 20 * thermal)
-    end
-end
-
 "Exact optimum of the DH-aug twin from its deterministic equivalent."
 function _dh_aug_optimum(; kwargs...)
     model = _simple_hydro(; dhd = false, kwargs...)
@@ -736,7 +721,7 @@ function test_train_matches_dh_aug()
 end
 
 function test_solve_joint_noise_terms()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     node, x = model[2], Dict(:x_storage => 6.0)
     solve(; kwargs...) = SDDP.solve_joint_subproblem(
         model,
@@ -798,7 +783,7 @@ function test_train_multi_cut()
 end
 
 function test_train_multi_cut_one_child()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     SDDP.train(
         model;
         iteration_limit = 2,
@@ -858,7 +843,7 @@ function test_solve_joint_child_probabilities()
 end
 
 function test_optimize_hook_error()
-    model = _two_stage_hydro()
+    model = _simple_hydro()
     SDDP.pre_optimize_hook((args...) -> nothing, model[1])
     @test_throws(
         ErrorException("Optimize hooks are not supported for DHD nodes yet."),
@@ -1152,7 +1137,7 @@ function test_train_hd_parent()
 end
 
 function test_train_direct_mode()
-    model = _two_stage_hydro(; direct_mode = true)
+    model = _simple_hydro(; direct_mode = true)
     @test mode(model[1].dhd.joint) == DIRECT
     SDDP.train(model; iteration_limit = 2, print_level = 0)
     @test SDDP.calculate_bound(model) ≈ 150
