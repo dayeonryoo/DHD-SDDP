@@ -98,13 +98,13 @@ function solve_joint_subproblem(
     noise_terms::Union{Nothing,AbstractVector} = nothing,
 )
     _initialize_solver(node; throw_error = false)
-    if child_probabilities !== nothing
-        _set_child_probabilities!(model, node, child_probabilities)
-    end
-    if noise_terms !== nothing
-        _reparameterize_recourse_copies!(node, noise_terms)
-    end
     try
+        if noise_terms !== nothing
+            _reparameterize_recourse_copies!(node, noise_terms)
+        end
+        if child_probabilities !== nothing
+            _set_child_probabilities!(model, node, child_probabilities)
+        end
         # Fix x.in.
         for (name, value) in state
             JuMP.fix(node.dhd.first_stage[node.states[name].in], value)
@@ -119,12 +119,11 @@ function solve_joint_subproblem(
             duals = _joint_duals(node, duality_handler),
         )
     finally
-        if child_probabilities !== nothing
-            _set_child_probabilities!(model, node, node.dhd.link_probabilities)
-        end
         if noise_terms !== nothing
-            trained = [c.noise.term for c in node.dhd.recourse_copies]
-            _reparameterize_recourse_copies!(node, trained)
+            _reparameterize_recourse_copies!(node, [n.term for n in node.noise_terms])
+        end
+        if child_probabilities !== nothing
+            _set_joint_objective!(node)
         end
     end
 end
@@ -140,13 +139,51 @@ function _fix_here_and_now!(
     return
 end
 
-"Solve the recourse subproblem of `node` with the here-and-now values fixed."
+"Prepare the template of `node` for the recourse solve
+once the child node `child`, or nothing, is revealed."
+function _prepare_recourse!(node::Node, child)
+    if child === nothing && length(node.children) == 1
+        child = only(node.children).term
+    end
+    j = child === nothing ? nothing : findfirst(c -> c.term == child, node.children)
+    if child !== nothing && j === nothing
+        error("Node $child is not a child of node $(node.index).")
+    end
+    if node.parameterize_child !== nothing && !isempty(node.children)
+        if j === nothing
+            error("The recourse of noe $(node.index) depends on its child, so the child must be given.")
+        end
+        node.parameterize_child(child)
+        # The hook may have changed the stage objective.
+        set_objective(node)
+    end
+    _check_first_stage_unchanged(node)
+    link = node.dhd.template_link
+    if link !== nothing
+        p = node.dhd.link_probabilities
+        for (i, V) in enumerate(node.bellman_function.local_thetas)
+            # θ ≥ θ_j once child j is revealed, and θ ≥ ∑ p_i θ_i if no child is given.
+            w = j === nothing ? p[i] : (i == j ? 1.0 : 0.0)
+            JuMP.set_normalized_coefficient(link, V.theta, -w)
+        end
+    end
+    return
+end
+
+"The node after position `depth` of `scenario_path`, or nothing at its end."
+function _next_node(scenario_path, depth::Int)
+    return depth < length(scenario_path) ? scenario_path[depth+1][1] : nothing
+end
+
+"Solve the recourse subproblem of `node` with the here-and-now values fixed,
+after `noise` and the child node `child` are revealed."
 function solve_recourse_subproblem(
     model::PolicyGraph,
     node::Node,
     state::Dict{Symbol,Float64},
     here_and_now::Dict{JuMP.VariableRef,Float64},
     noise,
+    child,
     scenario_path,
 )
     _fix_here_and_now!(node, here_and_now)
@@ -157,15 +194,17 @@ function solve_recourse_subproblem(
         noise,
         scenario_path;
         duality_handler = nothing,
+        dhd_child = child,
     )
 end
 
-"Solve the joint subproblem, then the recourse subproblem for `noise`."
+"Solve the joint subproblem, then the recourse subproblem for `noise` and the child node `child`."
 function solve_dhd_node(
     model::PolicyGraph,
     node::Node,
     state::Dict{Symbol,Float64},
     noise,
+    child,
     scenario_path,
 )
     joint = solve_joint_subproblem(model, node, state; duality_handler = nothing)
@@ -175,6 +214,7 @@ function solve_dhd_node(
         state,
         joint.here_and_now,
         noise,
+        child,
         scenario_path,
     )
 end
@@ -247,7 +287,7 @@ function _throw_if_dhd_train_options(
     if any(node -> (is_dhd(node) && node.has_integrality), values(model.nodes))
         error("`SDDP.train` does not support integer variables in DHD nodes yet.")
     end
-    if cut_type == MULTI_CUT
+    if cut_type == MULTI_CUT || any(_needs_per_child_cuts, values(model.nodes))
         _throw_if_children_out_of_order(model)
     end
     return

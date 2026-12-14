@@ -399,11 +399,11 @@ end
 # 3. Markovian hydro: simple hydro with a dry and a wet climate
 # ===========================================================================
 #
-# Climate m known -> commit u_thermal -> inflow ω seen -> recourse
-# -> move to the next climate.
+# Climate m known -> commit u_thermal -> next climate m' and inflow ω seen
+# -> recourse.
 #
-# The DH-aug trick of sections 1 and 2 is not equivalent here, because it
-# commits thermal output before the next climate is known.
+# The inflow comes from climate m, and the recourse sees m' through the
+# cost-to-go of node (t + 1, m').
 
 "Equally likely inflows in the dry (1) and wet (2) climate."
 const MARKOV_INFLOW = [[1.0, 2.0], [3.0, 4.0]]
@@ -455,30 +455,35 @@ function markovian_hydro_dhd(; T::Int = 3)
     end
 end
 
-"Equivalent HD model, with a commit node and a recourse node per Markov node."
+"Equivalent HD model, with a commit node per Markov node and a recourse node per pair of climates."
 function markovian_hydro_split(; T::Int = 3)
     climates = 1:size(MARKOV_TRANSITION, 1)
-    graph = SDDP.Graph((0, 0, :root))
-    for t in 1:T, m in climates, step in (:commit, :recourse)
-        SDDP.add_node(graph, (t, m, step))
+    graph = SDDP.Graph((0, 0, 0, :root))
+    for t in 1:T, m in climates
+        SDDP.add_node(graph, (t, m, 0, :commit))
+        for m_next in (t < T ? climates : 0:0)
+            SDDP.add_node(graph, (t, m, m_next, :recourse))
+        end
     end
     for m in climates
         SDDP.add_edge(
             graph,
-            (0, 0, :root) => (1, m, :commit),
+            (0, 0, 0, :root) => (1, m, 0, :commit),
             MARKOV_INITIAL[1, m],
         )
     end
     for t in 1:T, m in climates
-        SDDP.add_edge(graph, (t, m, :commit) => (t, m, :recourse), 1.0)
-        if t < T
-            for m_next in climates
-                SDDP.add_edge(
-                    graph,
-                    (t, m, :recourse) => (t + 1, m_next, :commit),
-                    MARKOV_TRANSITION[m, m_next],
-                )
-            end
+        if t == T
+            SDDP.add_edge(graph, (t, m, 0, :commit) => (t, m, 0, :recourse), 1.0)
+            continue
+        end
+        for m_next in climates
+            SDDP.add_edge(
+                graph,
+                (t, m, 0, :commit) => (t, m, m_next, :recourse),
+                MARKOV_TRANSITION[m, m_next],
+            )
+            SDDP.add_edge(graph, (t, m, m_next, :recourse) => (t + 1, m_next, 0, :commit), 1.0)
         end
     end
     return SDDP.PolicyGraph(
@@ -487,7 +492,7 @@ function markovian_hydro_split(; T::Int = 3)
         lower_bound = 0.0,
         optimizer = HiGHS.Optimizer,
     ) do sp, node
-        t, m, step = node
+        t, m, _, step = node
         @variable(
             sp,
             0 <= x_storage <= SIMPLE_STORAGE_MAX,

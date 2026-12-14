@@ -11,6 +11,8 @@ end
 struct ScenarioTreeNode{T}
     node::Node{T}
     noise::Any
+    # The child node this copy's recourse sees, or nothing.
+    next_node::Any
     probability::Float64
     children::Vector{ScenarioTreeNode{T}}
     states::Dict{Symbol,State{JuMP.VariableRef}}
@@ -19,6 +21,19 @@ end
 
 struct ScenarioTree{T}
     children::Vector{ScenarioTreeNode{T}}
+end
+
+"A scenario tree node without children or variables yet."
+function _scenario_tree_node(node::Node{T}, noise, next_node, probability) where {T}
+    return ScenarioTreeNode(
+        node,
+        noise,
+        next_node,
+        probability,
+        ScenarioTreeNode{T}[],
+        Dict{Symbol,State{JuMP.VariableRef}}(),
+        Dict{JuMP.VariableRef,JuMP.VariableRef}(),
+    )
 end
 
 function add_node_to_scenario_tree(
@@ -42,24 +57,34 @@ function add_node_to_scenario_tree(
     end
     _throw_if_here_and_now_fixed(node) # Node has lost its here-and-now bounds.
     for noise in node.noise_terms
-        scenario_node = ScenarioTreeNode(
-            node,
-            noise.term,
-            probability * noise.probability,
-            ScenarioTreeNode{T}[],
-            Dict{Symbol,State{JuMP.VariableRef}}(),
-            Dict{JuMP.VariableRef,JuMP.VariableRef}(),
-        )
-        for child in node.children
-            add_node_to_scenario_tree(
-                scenario_node.children,
-                pg,
-                pg[child.term],
-                probability * noise.probability * child.probability,
-                check_time_limit,
-            )
+        p_noise = probability * noise.probability
+        if is_dhd(node) && !isempty(node.children)
+            # One copy per child, so the recourse sees the next node.
+            for child in node.children
+                p = p_noise * child.probability
+                scenario_node = _scenario_tree_node(node, noise.term, child.term, p)
+                add_node_to_scenario_tree(
+                    scenario_node.children,
+                    pg,
+                    pg[child.term],
+                    p,
+                    check_time_limit,
+                )
+                push!(parent, scenario_node)
+            end
+        else
+            scenario_node = _scenario_tree_node(node, noise.term, nothing, p_noise)
+            for child in node.children
+                add_node_to_scenario_tree(
+                    scenario_node.children,
+                    pg,
+                    pg[child.term],
+                    p_noise * child.probability,
+                    check_time_limit,
+                )
+            end
+            push!(parent, scenario_node)
         end
-        push!(parent, scenario_node)
     end
     return
 end
@@ -129,6 +154,9 @@ function add_scenario_to_ef(
     check_time_limit()
     node = child.node
     parameterize(node, child.noise)
+    if child.next_node !== nothing && node.parameterize_child !== nothing
+        node.parameterize_child(child.next_node)
+    end
     # Add variables:
     src_variables = JuMP.all_variables(node.subproblem)
     x = @variable(model, [1:length(src_variables)])

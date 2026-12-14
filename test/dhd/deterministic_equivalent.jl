@@ -121,6 +121,44 @@ function test_fresh_model_error()
     return
 end
 
+"Buy u at price 1 at stage 1, sell s back at sell[i] once child i is seen,
+and buy the shortfall to 5 at c[i] at child i."
+function _child_model(; sell = [0.8, 0.8], c = [0.5, 2.0])
+    return SDDP.MarkovianPolicyGraph(;
+        transition_matrices = [ones(1, 1), [0.5 0.5]],
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, node
+        t, i = node
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, 0 <= u <= 10, SDDP.HereAndNow)
+        if t == 1
+            @variable(sp, s >= 0)
+            @constraint(sp, x.out == x.in + u - s)
+            # Placeholder; the hook sets the selling price for each child.
+            @stageobjective(sp, u)
+            SDDP.parameterize_child(sp) do child
+                # Replace the stage objective with u - sell[j] * s.
+                @stageobjective(sp, u - sell[child[2]] * s)
+            end
+        else
+            @constraint(sp, x.out == x.in + u)
+            @constraint(sp, x.in + u >= 5)
+            @stageobjective(sp, c[i] * u)
+        end
+    end
+end
+
+function test_recourse_sees_child()
+    for (sell, value) in [([0.8, 0.8], 4.25), ([0.0, 0.8], 5.0)]
+        det = SDDP.deterministic_equivalent(_child_model(; sell), HiGHS.Optimizer)
+        set_silent(det)
+        optimize!(det)
+        @test objective_value(det) ≈ value
+    end
+    return
+end
+
 end # module
 
 TestDHDDeterministicEquivalent.runtests()

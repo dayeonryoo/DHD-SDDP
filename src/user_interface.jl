@@ -660,6 +660,8 @@ mutable struct Node{T}
     incoming_state_bounds::Dict{Symbol,Tuple{Float64,Float64,Bool}}
     # Here-and-now variables. Empty for HD nodes.
     here_and_now::Vector{JuMP.VariableRef}
+    # Hook that changes the recourse rows for a child node. Nothing for HD nodes.
+    parameterize_child::Union{Nothing,Function}
     # DHD data. Empty for HD nodes.
     dhd::Any
 end
@@ -997,6 +999,8 @@ function PolicyGraph(
             Dict{Symbol,Tuple{Float64,Float64,Bool}}(),
             # Here-and-now variables. Empty for HD nodes.
             JuMP.VariableRef[],
+            # Child hook. Nothing for HD nodes.
+            nothing,
             # DHD data. Empty for HD nodes.
             nothing
         )
@@ -1008,10 +1012,6 @@ function PolicyGraph(
         if length(node.noise_terms) == 0
             push!(node.noise_terms, Noise(nothing, 1.0))
         end
-
-        # Expand to DHD.
-        _expand_to_dhd!(node, optimizer, direct_mode)
-
         ctypes = JuMP.list_of_constraint_types(subproblem)
         node.has_integrality =
             (JuMP.VariableRef, MOI.Integer) in ctypes ||
@@ -1026,6 +1026,8 @@ function PolicyGraph(
         for (child, probability) in children
             push!(node.children, Noise(child, probability))
         end
+        # Expand to DHD.
+        _expand_to_dhd!(node, optimizer, direct_mode)
         # Intialize the bellman function. (See note in creation of Node above.)
         node.bellman_function =
             initialize_bellman_function(bellman_function, policy_graph, node)

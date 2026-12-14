@@ -33,3 +33,13 @@ function JuMP.add_variable(
     push!(node.here_and_now, u)
     return u
 end
+
+"Set `f(child)` to change the recourse rows of a DHD node for its child node `child`."
+function parameterize_child(f::Function, subproblem::JuMP.Model)
+    node = get_node(subproblem)
+    if node.parameterize_child !== nothing
+        error("Duplicate calls to SDDP.parameterize_child detected.")
+    end
+    node.parameterize_child = f
+    return
+end

@@ -644,6 +644,8 @@ function InnerPolicyGraph(
             Dict{Symbol,Tuple{Float64,Float64,Bool}}(),
             # Here-and-now variables. Empty for HD nodes.
             JuMP.VariableRef[],
+            # Child hook. Nothing for HD nodes.
+            nothing,
             # DHD data. Empty for HD nodes.
             nothing
         )

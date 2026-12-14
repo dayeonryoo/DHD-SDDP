@@ -105,6 +105,7 @@ function forward_pass(
                         node,
                         incoming_state_value,
                         noise,
+                        _next_node(scenario_path, depth),
                         scenario_path[1:depth],
                     )
                 else

@@ -200,15 +200,6 @@ function test_multi_cut_risk_set_error()
     return
 end
 
-function test_child_probabilities_without_multi_cut_error()
-    model = _two_stage_model()
-    @test_throws(
-        ErrorException("Train with `cut_type = SDDP.MULTI_CUT` to reweight the children."),
-        SDDP._set_child_probabilities!(model, model[1], [1.0]),
-    )
-    return
-end
-
 function test_cut_deleted_from_copies()
     node = _two_stage_model()[1]
     joint = node.dhd.joint

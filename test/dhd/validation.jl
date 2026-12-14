@@ -130,6 +130,13 @@ function test_batteries()
     return
 end
 
+function _markovian_hydro_split_optimum()
+    det = SDDP.deterministic_equivalent(Hydro.markovian_hydro_split(), HiGHS.Optimizer)
+    set_silent(det)
+    optimize!(det)
+    return objective_value(det)
+end
+
 function test_markovian_hydro()
     # Train with and without sharing cuts between with the same children;
     # by default, cut sharing is on.
@@ -140,7 +147,7 @@ function test_markovian_hydro()
             iteration_limit = 30,
             refine_at_similar_nodes,
         )
-        @test exact ≈ 285
+        @test exact ≈ _markovian_hydro_split_optimum()
     end
     return
 end
@@ -149,7 +156,7 @@ function test_markovian_hydro_cut_sharing()
     # Shared cuts give every node of a stage its exact cut in one iteration.
     model = Hydro.markovian_hydro_dhd()
     SDDP.train(model; iteration_limit = 1, print_level = 0)
-    @test SDDP.calculate_bound(model) ≈ 285 rtol = 1e-6
+    @test SDDP.calculate_bound(model) ≈ _markovian_hydro_split_optimum() rtol = 1e-6
     return
 end
 
@@ -694,7 +701,7 @@ function test_markovian_hydro_multi_cut()
             refine_at_similar_nodes,
             cut_type = SDDP.MULTI_CUT,
         )
-        @test exact ≈ 285
+        @test exact ≈ _markovian_hydro_split_optimum()
     end
     return
 end

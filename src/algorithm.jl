@@ -505,6 +505,7 @@ function solve_subproblem(
     noise,
     scenario_path::Vector{Tuple{T,S}};
     duality_handler::Union{Nothing,AbstractDualityHandler},
+    dhd_child = nothing,
 ) where {T,S}
     _initialize_solver(node; throw_error = false)
     # Parameterize the model. First, fix the value of the incoming state
@@ -513,7 +514,8 @@ function solve_subproblem(
     set_incoming_state(node, state)
     parameterize(node, noise)
     if is_dhd(node)
-        _check_first_stage_unchanged(node)
+        # Apply the child hook and pick the cost-to-go of the revealed child.
+        _prepare_recourse!(node, dhd_child)
     end
     pre_optimize_ret = if node.pre_optimize_hook !== nothing
         node.pre_optimize_hook(
@@ -1310,7 +1312,9 @@ function train(
         cut_deletion_minimum = typemax(Int)
     end
     for (_, node) in model.nodes
-        node.bellman_function.cut_type = cut_type
+        # DHD nodes with more than one child need the cost-to-go of each child.
+        node.bellman_function.cut_type =
+            _needs_per_child_cuts(node) ? MULTI_CUT : cut_type
         node.bellman_function.global_theta.deletion_minimum =
             cut_deletion_minimum
         for oracle in node.bellman_function.local_thetas
@@ -1443,6 +1447,7 @@ function _simulate(
                     node,
                     incoming_state,
                     noise,
+                    _next_node(scenario_path, depth),
                     scenario_path[1:depth],
                 )
             else
@@ -1684,11 +1689,12 @@ end
         rule::DecisionRule;
         incoming_state::Dict{Symbol,Float64},
         noise = nothing,
+        child = nothing,
         controls_to_record = Symbol[],
     )
 
 Evalute the decision rule `rule` at the point described by the `incoming_state`
-and `noise`.
+and `noise`. For a DHD node, `child` is the next node the recourse sees.
 
 ## Keyword arguments
 
@@ -1774,15 +1780,17 @@ function evaluate(
     rule::DecisionRule{T},
     incoming_state::Dict{Symbol,Float64};
     noise = nothing,
+    child = nothing, # For a DHD node, this is the next node the recourse sees.
     controls_to_record = Symbol[],
 ) where {T}
     if is_dhd(rule.node)
-        # First the here-and-now rule, then the recourse rule for `noise`.
+        # First the here-and-now rule, then the recourse rule for `noise` and `child`.
         ret = solve_dhd_node(
             rule.model,
             rule.node,
             incoming_state,
             noise,
+            child,
             Tuple{T,Any}[],
         )
     else

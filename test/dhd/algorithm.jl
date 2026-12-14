@@ -195,6 +195,7 @@ function test_recourse_fixes_here_and_now()
         Dict(:x_storage => 6.0),
         Dict(u => 4.0),
         2.0,
+        nothing,
         path,
     )
     @test is_fixed(u)
@@ -211,6 +212,7 @@ function test_recourse_fixes_here_and_now()
         Dict(:x_storage => 6.0),
         Dict(u => 6.0),
         3.0,
+        nothing,
         path,
     )
     @test value(u) ≈ 6
@@ -250,6 +252,7 @@ function test_recourse_first_stage_changed_error()
         state,
         here_and_now,
         (w = 0.5, capacity = 4.0),
+        nothing,
         path,
     )
     @test result.state[:x] ≈ 2.5 # x' = 0 + 3 - 0.5.
@@ -262,6 +265,7 @@ function test_recourse_first_stage_changed_error()
             state,
             here_and_now,
             (w = 0.5, capacity = 3.0), # although feasible.
+            nothing,
             path,
         )
     )
@@ -278,6 +282,7 @@ function test_solve_dhd_node()
             node,
             Dict(:x_storage => 6.0),
             w,
+            nothing,
             Tuple{Int,Any}[(1, w)],
         )
         # The recourse uses the commitment from the joint solve.
@@ -299,6 +304,7 @@ function test_solve_dhd_node_counts_solves()
         model[2],
         Dict(:x_storage => 6.0),
         2.0,
+        nothing,
         Tuple{Int,Any}[(2, 2.0)],
     )
     # One joint solve and one recourse solve.
@@ -430,7 +436,8 @@ end
 function _backward_pass(model, x; kwargs...)
     # `train` sets single cuts; the default of a BellmanFunction is multi-cut.
     for node in values(model.nodes)
-        node.bellman_function.cut_type = SDDP.SINGLE_CUT
+        node.bellman_function.cut_type =
+            SDDP._needs_per_child_cuts(node) ? SDDP.MULTI_CUT : SDDP.SINGLE_CUT
     end
     options = SDDP.Options(model, model.initial_root_state; kwargs...)
     return SDDP.backward_pass(
@@ -515,11 +522,12 @@ function test_backward_pass_weights_children()
         @stageobjective(sp, 500 * u_unmet_demand + cost * u_thermal)
     end
     _backward_pass(model, 6.0)
-    # Children: V = 20, λ = -20 (p = 0.3) and V = 40, λ = -40 (p = 0.7).
-    # Expectation: θ = 34 and β = -34 at x = 6, so α = 34 + 34 * 6 = 238.
-    cut = only(model[1].bellman_function.global_theta.cuts)
-    @test cut.intercept ≈ 238
-    @test cut.coefficients[:x_storage] ≈ -34
+    # One cut per child at x = 6: V = 20, λ = -20 (node 2) and V = 40, λ = -40 (node 3).
+    node = model[1]
+    cut_2, cut_3 = (only(V.cuts) for V in node.bellman_function.local_thetas)
+    @test cut_2.intercept ≈ 140 && cut_2.coefficients[:x_storage] ≈ -20
+    @test cut_3.intercept ≈ 280 && cut_3.coefficients[:x_storage] ≈ -40
+    @test node.dhd.link_probabilities ≈ [0.3, 0.7]
     return
 end
 
@@ -742,7 +750,7 @@ function test_solve_joint_noise_terms()
     # The trained noise is restored.
     @test solve().objective ≈ 20
     @test_throws(
-        ErrorException("Expected 2 noise terms, one per recourse copy, but got 1."),
+        ErrorException("Expected 2 noise terms, one per noise term of the node, but got 1."),
         solve(; noise_terms = [0.0]),
     )
     return
@@ -775,7 +783,8 @@ function test_train_multi_cut()
     @test SDDP.calculate_bound(model) ≈ 5
     node = model[(1, 1)]
     @test node.dhd.link_probabilities == [0.5, 0.5]
-    @test all(length(c.local_thetas) == 2 for c in node.dhd.recourse_copies)
+    @test [c.child for c in node.dhd.recourse_copies] == [1, 2]
+    @test all(isempty(c.local_thetas) for c in node.dhd.recourse_copies)
     return
 end
 
@@ -817,12 +826,124 @@ function test_train_multi_cut_children_order_error()
         @constraint(sp, x.out == x.in + u)
         @stageobjective(sp, u)
     end
-    @test_throws(
-        ErrorException,
-        SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type = SDDP.MULTI_CUT),
-    )
-    # Single-cut does not depend on the order.
+    for cut_type in (SDDP.SINGLE_CUT, SDDP.MULTI_CUT)
+        @test_throws ErrorException SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type)
+    end
+    return
+end
+
+"Buy u at price 1 at stage 1, sell s back at sell[i] once child i is seen,
+and buy the shortfall to 5 at c[i] at child i."
+function _child_model(; sell = [0.8, 0.8], c = [0.5, 2.0])
+    return SDDP.MarkovianPolicyGraph(;
+        transition_matrices = [ones(1, 1), [0.5 0.5]],
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, node
+        t, i = node
+        @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+        @variable(sp, 0 <= u <= 10, SDDP.HereAndNow)
+        if t == 1
+            @variable(sp, s >= 0)
+            @constraint(sp, x.out == x.in + u - s)
+            # Placeholder; the hook sets the selling price for each child.
+            @stageobjective(sp, u)
+            SDDP.parameterize_child(sp) do child
+                # Replace the stage objective with u - sell[j] * s.
+                @stageobjective(sp, u - sell[child[2]] * s)
+            end
+        else
+            @constraint(sp, x.out == x.in + u)
+            @constraint(sp, x.in + u >= 5)
+            @stageobjective(sp, c[i] * u)
+        end
+    end
+end
+
+function test_copies_per_child()
+    node = _child_model(; sell = [0.0, 0.8])[(1, 1)]
+    copies = node.dhd.recourse_copies
+    @test [(c.child, c.noise_index) for c in copies] == [(1, 1), (2, 1)]
+    s = node.subproblem[:s]
+    # The hook set each copy's selling price, and the objective weights each copy by p_j q_l.
+    @test [coefficient(c.stage_objective, c.variables[s]) for c in copies] == [0.0, -0.8]
+    f = objective_function(node.dhd.joint)
+    @test all(coefficient(f, c.theta) == 0.5 for c in copies)
+    return
+end
+
+function test_train_recourse_sees_child()
+    model = _child_model()
+    SDDP.train(model; iteration_limit = 3, print_level = 0)
+    @test SDDP.calculate_bound(model) ≈ 4.25
+    for (i, x_out, θ) in [(1, 0.0, 2.5), (2, 5.0, 0.0)]
+        path = [((1, 1), nothing), ((2, i), nothing)]
+        sim = only(SDDP.simulate(model, 1, [:x, :u]; sampling_scheme = SDDP.Historical(path)))
+        @test sim[1][:u] ≈ 5
+        @test sim[1][:x].out ≈ x_out
+        # θ equals the cost-to-go of the realized child.
+        @test sim[1][:bellman_term] ≈ θ atol = 1e-6
+    end
+    return
+end
+
+function test_parameterize_child_changes_value()
+    model = _child_model(; sell = [0.0, 0.8])
+    SDDP.train(model; iteration_limit = 3, print_level = 0)
+    @test SDDP.calculate_bound(model) ≈ 5
+    # Selling at 0 never pays, so child 1 keeps its stock.
+    path = [((1, 1), nothing), ((2, 1), nothing)]
+    sim = only(SDDP.simulate(model, 1, [:x]; sampling_scheme = SDDP.Historical(path)))
+    @test sim[1][:x].out ≈ 5
+    return
+end
+
+function test_per_child_cuts_go_to_their_copies()
+    model = _child_model()
     SDDP.train(model; iteration_limit = 1, print_level = 0)
+    node = model[(1, 1)]
+    @test node.bellman_function.cut_type == SDDP.MULTI_CUT
+    x_out = node.subproblem[:x].out
+    for (i, V) in enumerate(node.bellman_function.local_thetas)
+        cut = only(V.cuts)
+        copies = filter(c -> c.child == i, node.dhd.recourse_copies)
+        rows = node.dhd.cut_constraints[cut]
+        @test length(rows) == length(copies) == 1
+        for (c, row) in zip(copies, rows)
+            f = constraint_object(row).func # θ_c - β x'_c ≥ α.
+            @test coefficient(f, c.theta) == 1.0
+            @test coefficient(f, c.variables[x_out]) == -cut.coefficients[:x]
+        end
+    end
+    return
+end
+
+function test_global_cut_on_two_child_node_error()
+    node = _child_model()[(1, 1)]
+    @test_throws(
+        ErrorException("DHD node (1, 1) has more than one child, so it needs a cut for each child."),
+        SDDP._add_cut(
+            node.bellman_function.global_theta,
+            0.0,
+            Dict(:x => 0.0),
+            Dict(:x => 0.0),
+            nothing,
+            nothing,
+        ),
+    )
+    return
+end
+
+function test_decision_rule_dhd_child()
+    model = _child_model()
+    SDDP.train(model; iteration_limit = 3, print_level = 0)
+    rule = SDDP.DecisionRule(model; node = (1, 1))
+    for (i, x_out) in [(1, 0.0), (2, 5.0)]
+        ret = SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0), child = (2, i))
+        @test ret.outgoing_state[:x] ≈ x_out
+    end
+    # The hook needs the child.
+    @test_throws ErrorException SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0))
     return
 end
 

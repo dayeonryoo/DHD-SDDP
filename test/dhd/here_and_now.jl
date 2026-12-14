@@ -60,6 +60,30 @@ function test_HereAndNow_unknown_keyword()
     return
 end
 
+function test_parameterize_child_duplicate_error()
+    @test_throws(
+        ErrorException("Duplicate calls to SDDP.parameterize_child detected."),
+        SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
+            @variable(sp, x, SDDP.State, initial_value = 0.0)
+            @variable(sp, u, SDDP.HereAndNow)
+            SDDP.parameterize_child(child -> nothing, sp)
+            SDDP.parameterize_child(child -> nothing, sp)
+        end
+    )
+    return
+end
+
+function test_parameterize_child_without_here_and_now_error()
+    @test_throws(
+        ErrorException("`SDDP.parameterize_child` needs here-and-now variables in node 1."),
+        SDDP.LinearPolicyGraph(; stages = 1, lower_bound = 0.0) do sp, t
+            @variable(sp, x, SDDP.State, initial_value = 0.0)
+            SDDP.parameterize_child(child -> nothing, sp)
+        end
+    )
+    return
+end
+
 end # module
 
 TestHereAndNow.runtests()

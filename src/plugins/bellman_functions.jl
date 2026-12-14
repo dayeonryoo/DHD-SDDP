@@ -531,12 +531,12 @@ function _add_multi_cut(
     ξ = copy(risk_adjusted_probability)
     if !(ξ in bellman_function.risk_set_cuts) || μᵀy != JuMP.AffExpr(0.0)
         push!(bellman_function.risk_set_cuts, ξ)
-        if JuMP.objective_sense(model) == MOI.MIN_SENSE
+        link = if JuMP.objective_sense(model) == MOI.MIN_SENSE
             @constraint(model, bellman_function.global_theta.theta >= cut_expr)
         else
             @constraint(model, bellman_function.global_theta.theta <= cut_expr)
         end
-        _add_link_to_recourse_copies!(node, ξ)
+        _add_link_to_recourse_copies!(node, ξ, link)
     end
     return
 end
@@ -793,12 +793,12 @@ function read_cuts_from_file(
                     p * V.theta for (p, V) in zip(json_cut, bf.local_thetas)
                 )
             )
-            if JuMP.objective_sense(node.subproblem) == MOI.MIN_SENSE
+            link = if JuMP.objective_sense(node.subproblem) == MOI.MIN_SENSE
                 @constraint(node.subproblem, expr >= 0)
             else
                 @constraint(node.subproblem, expr <= 0)
             end
-            _add_link_to_recourse_copies!(node, Vector{Float64}(json_cut))
+            _add_link_to_recourse_copies!(node, Vector{Float64}(json_cut), link)
         end
     end
     return

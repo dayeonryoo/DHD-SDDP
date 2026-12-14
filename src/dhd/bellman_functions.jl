@@ -1,9 +1,17 @@
-"Set the joint objective to the expected stage cost plus cost-to-go of the recourse copies."
-function _set_joint_objective!(node::Node)
+"Probability of copy `c` when the children have probabilities `p`."
+function _copy_weight(c::RecourseCopy, p::AbstractVector)
+    return (c.child === nothing ? 1.0 : p[c.child]) * c.noise.probability
+end
+
+"Set the joint objective: ∑_(j, l) p_j q_l (stage cost + cost-to-go)."
+function _set_joint_objective!(
+    node::Node,
+    p::AbstractVector = [child.probability for child in node.children],
+)
     JuMP.set_objective_function(
         node.dhd.joint,
         sum(
-            c.noise.probability * (c.stage_objective + c.theta)
+            _copy_weight(c, p) * (c.stage_objective + c.theta)
             for c in node.dhd.recourse_copies
         ),
     )
@@ -31,7 +39,10 @@ function _initialize_dhd_bellman_function!(node::Node)
     if !is_dhd(node)
         return
     end
-
+    if _needs_per_child_cuts(node)
+        # Copy (j, l) needs the cost-to-go of child j.
+        node.bellman_function.cut_type = MULTI_CUT
+    end
     Θ = bellman_term(node.bellman_function)
     joint = node.dhd.joint
     for (l, c) in enumerate(node.dhd.recourse_copies)
@@ -48,19 +59,26 @@ function _initialize_dhd_bellman_function!(node::Node)
     return
 end
 
-"Add `cut` to each recourse copy of the joint subproblem."
+"Add `cut` to the recourse copies of the joint subproblem. that use the cost-to-go `V`."
 function _add_cut_to_recourse_copies!(V::ConvexApproximation, cut::Cut)
     node = get_node(JuMP.owner_model(V.theta))
     if !is_dhd(node)
         return
     end
-    # The global cost-to-go, or the local one of a child under multi-cut.
-    i = findfirst(L -> L === V, node.bellman_function.local_thetas)
+    # The global cost-to-go, or the local one of child j under multi-cut.
+    j = findfirst(L -> L === V, node.bellman_function.local_thetas)
+    per_child = _needs_per_child_cuts(node)
+    if per_child && j === nothing
+        error("DHD node $(node.index) has more than one child, so it needs a cut for each child.")
+    end
     joint = node.dhd.joint
     is_min = JuMP.objective_sense(joint) == MOI.MIN_SENSE
     rows = JuMP.ConstraintRef[]
     for c in node.dhd.recourse_copies
-        θ = i === nothing ? c.theta : _local_theta!(node, c, i)
+        if per_child && c.child != j
+            continue # Copy c sees another child.
+        end
+        θ = (per_child || j === nothing) ? c.theta : _local_theta!(node, c, j)
         expr = @expression(
             joint,
             θ -
@@ -90,37 +108,41 @@ function _delete_cut_from_recourse_copies!(V::ConvexApproximation, cut::Cut)
     return
 end
 
-"Add the row θ ≥ ∑ p_i θ_i of `_add_multi_cut` to each recourse copy of the joint subproblem."
-function _add_link_to_recourse_copies!(node::Node, p::Vector{Float64})
+"Add the row θ ≥ ∑ p_i θ_i to each recourse copy, or
+keep the template's row `link` at a node with more than one child."
+function _add_link_to_recourse_copies!(node::Node, p::Vector{Float64}, link::JuMP.ConstraintRef)
     if !is_dhd(node)
         return
     elseif !isempty(node.dhd.link_probabilities)
         error("DHD nodes support multi-cut only with the expectation.")
     end
-    joint = node.dhd.joint
-    is_min = JuMP.objective_sense(joint) == MOI.MIN_SENSE
-    for c in node.dhd.recourse_copies
-        expr = @expression(
-            joint,
-            c.theta - sum(p[i] * _local_theta!(node, c, i) for i in eachindex(p))
-        )
-        c.link = is_min ? @constraint(joint, expr >= 0) : @constraint(joint, expr <= 0)
+    if _needs_per_child_cuts(node)
+        if !isapprox(p, [child.probability for child in node.children]; atol = 1e-8)
+            error("DHD nodes support multi-cut only with the expectation.")
+        end
+        node.dhd.template_link = link
+    else
+        joint = node.dhd.joint
+        is_min = JuMP.objective_sense(joint) == MOI.MIN_SENSE
+        for c in node.dhd.recourse_copies
+            expr = @expression(
+                joint,
+                c.theta - sum(p[j] * _local_theta!(node, c, j) for j in eachindex(p))
+            )
+            c.link = is_min ? @constraint(joint, expr >= 0) : @constraint(joint, expr <= 0)
+        end
     end
     append!(node.dhd.link_probabilities, p)
     return
 end
 
-"Weight the local cost-to-go of child i by p[i] in each recourse copy of the joint subproblem."
+"Weight the copies of child j by p[j] in the joint objective."
 function _set_child_probabilities!(model::PolicyGraph, node::Node, p::AbstractVector)
-    if isempty(node.dhd.link_probabilities)
-        error("Train with `cut_type = SDDP.MULTI_CUT` to reweight the children.")
-    elseif !(length(p) == length(node.children) == length(node.dhd.link_probabilities))
+    if length(p) != length(node.children)
         error("Expected one probability for each of the $(length(node.children)) children.")
     elseif !all(child -> is_dhd(model[child.term]), node.children)
         error("Reweighting needs every child to be a DHD node.")
     end
-    for c in node.dhd.recourse_copies, i in eachindex(p)
-        JuMP.set_normalized_coefficient(c.link, c.local_thetas[i], -p[i])
-    end
+    _set_joint_objective!(node, p)
     return
 end
