@@ -10,9 +10,6 @@ mutable struct RecourseCopy
     rows::Vector{Pair{JuMP.ConstraintRef,JuMP.ConstraintRef}}
     stage_objective::Any
     theta::Union{Nothing,JuMP.VariableRef}
-    # Multi-cut at a node with one child: one cost-to-go per child and the row θ ≥ ∑ p_i θ_i.
-    local_thetas::Vector{JuMP.VariableRef}
-    link::Union{Nothing,JuMP.ConstraintRef}
 end
 
 "Joint subproblem of a DHD node."
@@ -24,7 +21,7 @@ mutable struct DHDData
     cut_constraints::Dict{Cut,Vector{JuMP.ConstraintRef}}
     # Multi-cut: the trained probabilities p_i.
     link_probabilities::Vector{Float64}
-    # The template's row θ ≥ ∑ p_i θ_i at a node with more than one child.
+    # Multi-cut: the template's row θ ≥ ∑ p_i θ_i.
     template_link::Union{Nothing,JuMP.ConstraintRef}
 end
 
@@ -34,7 +31,7 @@ is_dhd(node::Node) = node.dhd !== nothing
 "Return true if the DHD `node` has more than one child, so each copy needs its own child's cost-to-go."
 _needs_per_child_cuts(node::Node) = !isempty(node.here_and_now) && length(node.children) > 1
 
-"Error unless the children of the DHD `node` allow one recourse copy per child and noise term."
+"Error unless the children of the DHD `node` are DHD nodes with probabilities summing to 1."
 function _check_dhd_children(model::PolicyGraph, node::Node)
     if isempty(node.children)
         return
@@ -43,8 +40,11 @@ function _check_dhd_children(model::PolicyGraph, node::Node)
     if !isapprox(total, 1.0; atol = 1e-8)
         error("The child probabilities of DHD node $(node.index) sum to $total, not 1.")
     end
-    if length(node.children) > 1 && any(child -> isempty(model[child.term].here_and_now), node.children)
-        error("DHD node $(node.index) has more than one child, so its children must be DHD nodes.")
+    for child in node.children
+        # Here-and-now variables, since the children are not expanded yet.
+        if isempty(model[child.term].here_and_now)
+            error("DHD node $(node.index) has the HD child $(child.term), but the children of a DHD node must be DHD nodes.")
+        end
     end
     return
 end
@@ -185,8 +185,6 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
             variables,
             rows,
             C,
-            nothing,
-            JuMP.VariableRef[],
             nothing,
         ))
     end

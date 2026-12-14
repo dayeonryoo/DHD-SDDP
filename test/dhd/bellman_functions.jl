@@ -141,61 +141,114 @@ function test_cut_sense_max()
     return
 end
 
-"Add a multi-cut with two children at x' = 3 to `node`."
+"The model of `_two_stage_model`, whose first node has two children with probabilities `p`."
+function _two_child_model(; p = [0.3, 0.7])
+    return SDDP.MarkovianPolicyGraph(;
+        transition_matrices = [ones(1, 1), reshape(p, 1, 2)],
+        lower_bound = 0.0,
+    ) do sp, _
+        @variable(sp, 0 <= x <= 10, SDDP.State, initial_value = 5.0)
+        @variable(sp, 0 <= ub <= 4, SDDP.HereAndNow)
+        @variable(sp, ua >= 0)
+        @variable(sp, w)
+        @constraint(sp, x.out == x.in + ua + ub - w)
+        SDDP.parameterize(ω -> fix(w, ω), sp, [1.0, 2.0])
+        @stageobjective(sp, 2 * ub + 3 * ua)
+    end
+end
+
+"Add a multi-cut with one local cost-to-go per child at x' = 3 to `node`."
 function _add_test_multi_cut(node; p = [0.3, 0.7])
-    SDDP._add_locals_if_necessary(node, node.bellman_function, 2)
+    SDDP._add_locals_if_necessary(node, node.bellman_function, length(p))
     SDDP._add_multi_cut(
         node,
         Dict(:x => 3.0),
         p,
-        [10.0, 20.0],
-        [Dict(:x => -2.0), Dict(:x => -1.0)],
+        [10.0, 20.0][1:length(p)],
+        [Dict(:x => -2.0), Dict(:x => -1.0)][1:length(p)],
         0.0
     )
     return
 end
 
-function test_multi_cut_added_to_local_copies()
-    node = _two_stage_model()[1]
+function test_multi_cut_added_to_child_copies()
+    node = _two_child_model()[(1, 1)]
     _add_test_multi_cut(node)
     x_out = node.subproblem[:x].out
     for (i, V) in enumerate(node.bellman_function.local_thetas)
         cut = only(V.cuts)
-        for (c, row) in zip(node.dhd.recourse_copies, node.dhd.cut_constraints[cut])
-            f = constraint_object(row).func # θ_i - β_i x' ≥ α_i.
-            @test coefficient(f, c.local_thetas[i]) == 1.0
-            @test coefficient(f, c.theta) == 0.0
+        # The cut of child i goes to the copies of child i, one per noise.
+        copies = filter(c -> c.child == i, node.dhd.recourse_copies)
+        rows = node.dhd.cut_constraints[cut]
+        @test length(rows) == length(copies) == 2
+        for (c, row) in zip(copies, rows)
+            f = constraint_object(row).func # θ_c - β_i x'_c ≥ α_i.
+            @test coefficient(f, c.theta) == 1.0
             @test coefficient(f, c.variables[x_out]) == -cut.coefficients[:x]
             @test normalized_rhs(row) == cut.intercept
         end
     end
-    for c in node.dhd.recourse_copies
-        @test length(c.local_thetas) == 2
-        @test all(lower_bound.(c.local_thetas) .== 0.0)
-    end
     return
 end
 
-function test_multicut_link()
+function test_multi_cut_one_child()
     node = _two_stage_model()[1]
+    _add_test_multi_cut(node; p = [1.0])
+    cut = only(only(node.bellman_function.local_thetas).cuts)
+    rows = node.dhd.cut_constraints[cut]
+    # One child, so every copy gets the cut on its own θ.
+    @test length(rows) == length(node.dhd.recourse_copies) == 2
+    for (c, row) in zip(node.dhd.recourse_copies, rows)
+        @test coefficient(constraint_object(row).func, c.theta) == 1.0
+    end
+    @test node.dhd.template_link !== nothing
+    return
+end
+
+function test_multi_cut_template_link()
+    node = _two_child_model()[(1, 1)]
     _add_test_multi_cut(node)
     _add_test_multi_cut(node) # The same probabilities add no second link.
     @test node.dhd.link_probabilities == [0.3, 0.7]
-    for c in node.dhd.recourse_copies
-        f = constraint_object(c.link).func # θ - 0.3 θ_1 - 0.7 θ_2 ≥ 0.
-        @test coefficient(f, c.theta) == 1.0
-        @test coefficient.(f, c.local_thetas) == [-0.3, -0.7]
-        @test normalized_rhs(c.link) == 0.0
-    end
+    # θ - 0.3 θ_1 - 0.7 θ_2 ≥ 0 stays in the template only.
+    link = node.dhd.template_link
+    f = constraint_object(link).func
+    @test coefficient(f, node.bellman_function.global_theta.theta) == 1.0
+    @test [coefficient(f, V.theta) for V in node.bellman_function.local_thetas] ==
+          [-0.3, -0.7]
+    @test normalized_rhs(link) == 0.0
     return
 end
 
 function test_multi_cut_risk_set_error()
-    node = _two_stage_model()[1]
+    node = _two_child_model()[(1, 1)]
     _add_test_multi_cut(node)
     @test_throws(
         ErrorException("DHD nodes support multi-cut only with the expectation."),
         _add_test_multi_cut(node, p = [0.5, 0.5]),
+    )
+    # Probabilities other than the children's.
+    node = _two_child_model()[(1, 1)]
+    @test_throws(
+        ErrorException("DHD nodes support multi-cut only with the expectation."),
+        _add_test_multi_cut(node, p = [0.5, 0.5]),
+    )
+    return
+end
+
+function test_multi_cut_extra_local_error()
+    node = _two_stage_model()[1]
+    SDDP._add_locals_if_necessary(node, node.bellman_function, 2)
+    @test_throws(
+        ErrorException("Local cost-to-go 2 of DHD node 1 does not match a child."),
+        SDDP._add_cut(
+            node.bellman_function.local_thetas[2],
+            0.0,
+            Dict(:x => 0.0),
+            Dict(:x => 0.0),
+            nothing,
+            nothing,
+        ),
     )
     return
 end

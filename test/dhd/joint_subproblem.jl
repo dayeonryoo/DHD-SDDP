@@ -154,6 +154,22 @@ function test_belief_state_error()
     return
 end
 
+function test_hd_child_error()
+    @test_throws(
+        ErrorException(
+            "DHD node 1 has the HD child 2, but the children of a DHD node " *
+            "must be DHD nodes.",
+        ),
+        SDDP.LinearPolicyGraph(; stages = 2, lower_bound = 0.0) do sp, t
+            @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+            if t == 1
+                @variable(sp, u >= 0, SDDP.HereAndNow)
+            end
+        end
+    )
+    return
+end
+
 function test_set_optimizer()
     model = _small_model()
     optimizer = HiGHS.Optimizer

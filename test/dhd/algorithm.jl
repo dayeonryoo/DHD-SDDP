@@ -784,7 +784,22 @@ function test_train_multi_cut()
     node = model[(1, 1)]
     @test node.dhd.link_probabilities == [0.5, 0.5]
     @test [c.child for c in node.dhd.recourse_copies] == [1, 2]
-    @test all(isempty(c.local_thetas) for c in node.dhd.recourse_copies)
+    @test node.dhd.template_link !== nothing
+    return
+end
+
+function test_train_multi_cut_one_child()
+    model = _two_stage_hydro()
+    SDDP.train(model; iteration_limit = 2, print_level = 0, cut_type = SDDP.MULTI_CUT)
+    node = model[1]
+    @test node.bellman_function.cut_type == SDDP.MULTI_CUT
+    @test node.dhd.link_probabilities == [1.0]
+    # The same bound and policy as with single cuts.
+    @test SDDP.calculate_bound(model) ≈ 150
+    for sim in SDDP.simulate(model, 10)
+        w = sim[1][:noise_term]
+        @test sum(s[:stage_objective] for s in sim) ≈ 20 * (10 - w)
+    end
     return
 end
 
