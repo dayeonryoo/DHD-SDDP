@@ -117,6 +117,22 @@ function _check_first_stage_unchanged(node::Node)
     return
 end
 
+"Return the rows of the template that have a recourse variable for some child and noise term."
+function _recourse_rows(node::Node, first_stage)
+    rows = Set{JuMP.ConstraintRef}()
+    for (j, l) in _copy_indicies(node)
+        _parameterize_copy!(node, node.noise_terms[l].term, j)
+        for (F, S) in JuMP.list_of_constraint_types(node.subproblem)
+            for con in JuMP.all_constraints(node.subproblem, F, S)
+                if !_is_first_stage(JuMP.constraint_object(con).func, first_stage)
+                    push!(rows, con)
+                end
+            end
+        end
+    end
+    return rows
+end
+
 "Expand the HD `node` to a DHD model if it has here-and-now variables,
 by building a joint subproblem with recourse copies for each noise term."
 function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
@@ -146,6 +162,9 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
         first_stage[u] = @variable(joint, base_name = name(u))
     end
 
+    # A row is first-stage if it has no recourse variable for any child and noise term.
+    recourse_rows = _recourse_rows(node, first_stage)
+
     # Recourse copies are created for each child and noise term.
     first_stage_constraints = Dict{JuMP.ConstraintRef,Any}()
     recourse_copies = RecourseCopy[]
@@ -162,7 +181,8 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
         for (F, S) in JuMP.list_of_constraint_types(template)
             for con in JuMP.all_constraints(template, F, S)
                 obj = JuMP.constraint_object(con)
-                if _is_first_stage(obj.func, first_stage)
+                is_first_stage = !(con in recourse_rows)
+                if is_first_stage
                     if k > 1
                         _check_unchanged(con, obj, first_stage_constraints)
                         continue
@@ -172,7 +192,7 @@ function _expand_to_dhd!(node::Node, optimizer, direct_mode::Bool)
                 end
                 f = copy_and_replace_variables(obj.func, variables)
                 row = @constraint(joint, f in obj.set)
-                if !_is_first_stage(obj.func, first_stage)
+                if !is_first_stage
                     push!(rows, con => row)
                 end
             end

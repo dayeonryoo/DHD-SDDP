@@ -124,6 +124,54 @@ function test_parameterize_modifies_first_stage_error()
     return
 end
 
+function test_zero_recourse_coefficient()
+    # One noise term drops the recourse variable from `demand`, in either order.
+    for Ω in (
+        [(a = 0.0, d = 1.0), (a = 1.0, d = 2.0)],
+        [(a = 1.0, d = 2.0), (a = 0.0, d = 1.0)],
+    )
+        model = SDDP.LinearPolicyGraph(;
+            stages = 1,
+            lower_bound = 0.0,
+            optimizer = HiGHS.Optimizer,
+        ) do sp, t
+            @variable(sp, x >= 0, SDDP.State, initial_value = 1.0)
+            @variable(sp, 0 <= ub <= 4, SDDP.HereAndNow)
+            @variable(sp, 0 <= ua <= 10)
+            @constraint(sp, demand, ub + ua >= 0)
+            @constraint(sp, x.out == x.in)
+            SDDP.parameterize(sp, Ω) do ω
+                set_normalized_coefficient(demand, ua, ω.a)
+                set_normalized_rhs(demand, ω.d)
+                return
+            end
+            @stageobjective(sp, ub + 3 * ua)
+        end
+        node = model[1]
+        demand = node.subproblem[:demand]
+        # `demand` is a recourse row of every copy.
+        @test !haskey(node.dhd.first_stage_constraints, demand)
+        @test all(
+            c -> any(row -> row.first == demand, c.rows),
+            node.dhd.recourse_copies,
+        )
+        # ub = 2 covers both noise terms more cheaply than ua at 3.
+        ret = SDDP.solve_joint_subproblem(
+            model,
+            node,
+            Dict(:x => 1.0);
+            duality_handler = nothing,
+        )
+        @test ret.objective ≈ 2
+        @test ret.here_and_now[node.subproblem[:ub]] ≈ 2
+        # The recourse solves accept the first-stage rows.
+        for sim in SDDP.simulate(model, 4, [:ub])
+            @test sim[1][:ub] ≈ 2
+        end
+    end
+    return
+end
+
 function test_objective_state_error()
     builder = function (sp, t)
         SDDP.add_objective_state(
