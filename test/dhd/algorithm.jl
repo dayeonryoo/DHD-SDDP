@@ -400,6 +400,11 @@ function test_calculate_bound_weights_root_children()
     return
 end
 
+"Value of the here-and-now variable `name` of `node` in the joint solution."
+function _committed(node, name)
+    return value(node.dhd.first_stage[node.subproblem[name]])
+end
+
 function test_forward_pass_path_cost()
     model = _simple_hydro()
     _add_exact_cut(model)
@@ -408,7 +413,7 @@ function test_forward_pass_path_cost()
         result = SDDP.forward_pass(model, options, SDDP.DefaultForwardPass())
         @test length(result.sampled_states) == 2
         w = result.scenario_path[1][2]
-        u = value(model[1].subproblem[:u_thermal])
+        u = _committed(model[1], :u_thermal)
         @test 1 - 1e-6 <= u <= 7 + 1e-6
         @test result.sampled_states[1][:x_storage] ≈ u + w - 3
         # Thermal covers 18 - (6 + w + 2) over both stages at 20 per unit.
@@ -431,9 +436,9 @@ function test_forward_pass_commits_before_noise()
     model = _simple_hydro()
     _add_exact_cut(model)
     _forward_pass(model, 2.0)
-    u_dry = value(model[1].subproblem[:u_thermal])
+    u_dry = _committed(model[1], :u_thermal)
     _forward_pass(model, 3.0)
-    u_wet = value(model[1].subproblem[:u_thermal])
+    u_wet = _committed(model[1], :u_thermal)
     # The commitment is made before the inflow is known.
     @test u_dry ≈ u_wet
     return
@@ -443,10 +448,10 @@ function test_forward_pass_without_cuts()
     model = _simple_hydro()
     result = _forward_pass(model, 2.0)
     # With only θ ≥ 0, stage 1 commits u1 = 1 and uses all 8 units of water.
-    @test value(model[1].subproblem[:u_thermal]) ≈ 1
+    @test _committed(model[1], :u_thermal) ≈ 1
     @test result.sampled_states[1][:x_storage] ≈ 0 atol = 1e-6
     # Stage 2 then commits u2 = 7 at 20 per unit.
-    @test value(model[2].subproblem[:u_thermal]) ≈ 7
+    @test _committed(model[2], :u_thermal) ≈ 7
     @test result.cumulative_value ≈ 160 # = 20u1 + 20u2 = path cost.
     return
 end
@@ -456,8 +461,19 @@ function test_forward_pass_counts_solve()
     options = SDDP.Options(model, model.initial_root_state)
     before = get(model.ext, :total_solves, 0)
     SDDP.forward_pass(model, options, SDDP.DefaultForwardPass())
-    # Two nodes, each with a joint solve and a recourse solve.
+    # Two nodes, each with a joint solve only.
+    @test model.ext[:total_solves] == before + 2
+    return
+end
+
+function test_forward_pass_noise_outside_support()
+    model = _simple_hydro()
+    _add_exact_cut(model)
+    before = get(model.ext, :total_solves, 0)
+    # No recourse copy has the inflow 2.5, so each node solves its recourse.
+    result = _forward_pass(model, 2.5)
     @test model.ext[:total_solves] == before + 4
+    @test result.cumulative_value ≈ 20 * (10 - 2.5)
     return
 end
 
@@ -1051,6 +1067,28 @@ function test_global_cut_on_two_child_node_error()
             nothing,
         ),
     )
+    return
+end
+
+function test_forward_pass_reads_child_copy()
+    model = _child_model()
+    SDDP.train(model; iteration_limit = 3, print_level = 0)
+    for (i, x_out) in [(1, 0.0), (2, 5.0)]
+        options = SDDP.Options(
+            model,
+            model.initial_root_state;
+            sampling_scheme = SDDP.Historical([
+                ((1, 1), nothing),
+                ((2, i), nothing),
+            ]),
+        )
+        before = model.ext[:total_solves]
+        result = SDDP.forward_pass(model, options, SDDP.DefaultForwardPass())
+        # The copy of child (2, i) gives the outgoing state without a recourse
+        # solve.
+        @test model.ext[:total_solves] == before + 2
+        @test result.sampled_states[1][:x] ≈ x_out
+    end
     return
 end
 

@@ -186,15 +186,19 @@ function _fix_here_and_now!(
     return
 end
 
+"Return the position of the child node `child` in `node.children`, or of the
+only child if `child` is nothing, or nothing if there is none."
+function _child_position(node::Node, child)
+    if child === nothing
+        return length(node.children) == 1 ? 1 : nothing
+    end
+    return findfirst(c -> c.term == child, node.children)
+end
+
 "Prepare the template of `node` for the recourse solve
 once the child node `child`, or nothing, is revealed."
 function _prepare_recourse!(node::Node, child)
-    if child === nothing && length(node.children) == 1
-        child = only(node.children).term
-    end
-    j =
-        child === nothing ? nothing :
-        findfirst(c -> c.term == child, node.children)
+    j = _child_position(node, child)
     if child !== nothing && j === nothing
         error("Node $child is not a child of node $(node.index).")
     end
@@ -204,7 +208,7 @@ function _prepare_recourse!(node::Node, child)
                 "The recourse of node $(node.index) depends on its child, so the child must be given.",
             )
         end
-        node.parameterize_child(child)
+        node.parameterize_child(node.children[j].term)
         # The hook may have changed the stage objective.
         set_objective(node)
     end
@@ -250,18 +254,60 @@ function solve_recourse_subproblem(
     )
 end
 
+"Return the recourse copy of `node` for `noise` and the child node `child`, or
+nothing if no copy with positive probability matches."
+function _matching_recourse_copy(node::Node, noise, child)
+    j = _child_position(node, child)
+    p = [c.probability for c in node.children]
+    k = findfirst(node.dhd.recourse_copies) do c
+        return c.child == j && c.noise.term == noise && _copy_weight(c, p) > 0
+    end
+    return k === nothing ? nothing : node.dhd.recourse_copies[k]
+end
+
+"Read the outgoing state and stage cost of the recourse copy `c` from the joint
+solution, projecting each state onto its bounds as `get_outgoing_state` does."
+function _recourse_copy_result(node::Node, c::RecourseCopy)
+    state = Dict{Symbol,Float64}()
+    for (name, s) in node.states
+        value = JuMP.value(c.variables[s.out])
+        if JuMP.has_upper_bound(s.out)
+            value = min(value, JuMP.upper_bound(s.out))
+        end
+        if JuMP.has_lower_bound(s.out)
+            value = max(value, JuMP.lower_bound(s.out))
+        end
+        state[name] = value
+    end
+    stage_objective = _value(c.stage_objective)
+    return (
+        state = state,
+        duals = Dict{Symbol,Float64}(),
+        objective = stage_objective + JuMP.value(c.theta),
+        stage_objective = stage_objective,
+    )
+end
+
 "Solve the joint subproblem, then the recourse subproblem for `noise` and the
-child node `child`."
+child node `child`, or read the recourse from the joint solution if
+`recourse_from_joint` and a copy matches."
 function solve_dhd_node(
     model::PolicyGraph,
     node::Node,
     state::Dict{Symbol,Float64},
     noise,
     child,
-    scenario_path,
+    scenario_path;
+    recourse_from_joint::Bool = false,
 )
     joint =
         solve_joint_subproblem(model, node, state; duality_handler = nothing)
+    if recourse_from_joint
+        c = _matching_recourse_copy(node, noise, child)
+        if c !== nothing
+            return _recourse_copy_result(node, c)
+        end
+    end
     return solve_recourse_subproblem(
         model,
         node,
@@ -283,9 +329,18 @@ function _solve_node(
     scenario_path;
     duality_handler::Union{Nothing,AbstractDualityHandler},
     child = nothing,
+    recourse_from_joint::Bool = false,
 )
     if is_dhd(node)
-        return solve_dhd_node(model, node, state, noise, child, scenario_path)
+        return solve_dhd_node(
+            model,
+            node,
+            state,
+            noise,
+            child,
+            scenario_path;
+            recourse_from_joint,
+        )
     end
     return solve_subproblem(
         model,

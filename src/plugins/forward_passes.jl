@@ -106,6 +106,8 @@ function forward_pass(
                     scenario_path[1:depth];
                     duality_handler = nothing,
                     child = _next_node(scenario_path, depth),
+                    # A DHD node reads the recourse from the joint solution.
+                    recourse_from_joint = true,
                 )
             end
             # Cumulate the stage_objective.
