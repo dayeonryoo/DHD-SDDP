@@ -2,6 +2,7 @@ module TestJointSubproblem
 
 using SDDP
 using Test
+import Clarabel
 import HiGHS
 
 function runtests()
@@ -120,8 +121,43 @@ function test_parameterize_modifies_first_stage_error()
         SDDP.parameterize(ω -> set_upper_bound(u, ω), sp, [1.0, 2.0])
         @stageobjective(sp, u)
     end
-    @test_throws ErrorException SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0)
+    @test_throws(
+        "`parameterize` must not modify ",
+        SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0),
+    )
     return
+end
+
+"One-stage DHD model whose noise sets the coefficient `a` of ua and the right-hand side `d` of `demand`."
+function _demand_model(Ω)
+    return SDDP.LinearPolicyGraph(;
+        stages = 1,
+        lower_bound = 0.0,
+        optimizer = HiGHS.Optimizer,
+    ) do sp, t
+        @variable(sp, x >= 0, SDDP.State, initial_value = 1.0)
+        @variable(sp, 0 <= ub <= 4, SDDP.HereAndNow)
+        @variable(sp, 0 <= ua <= 10)
+        @constraint(sp, demand, ub + ua >= 0)
+        @constraint(sp, x.out == x.in)
+        SDDP.parameterize(sp, Ω) do ω
+            set_normalized_coefficient(demand, ua, ω.a)
+            set_normalized_rhs(demand, ω.d)
+            return
+        end
+        @stageobjective(sp, ub + 3 * ua)
+    end
+end
+
+"Objective of the joint subproblem of the first node of `model` at x = 1."
+function _joint_objective(model; kwargs...)
+    return SDDP.solve_joint_subproblem(
+        model,
+        model[1],
+        Dict(:x => 1.0);
+        duality_handler = nothing,
+        kwargs...,
+    ).objective
 end
 
 function test_zero_recourse_coefficient()
@@ -130,23 +166,7 @@ function test_zero_recourse_coefficient()
         [(a = 0.0, d = 1.0), (a = 1.0, d = 2.0)],
         [(a = 1.0, d = 2.0), (a = 0.0, d = 1.0)],
     )
-        model = SDDP.LinearPolicyGraph(;
-            stages = 1,
-            lower_bound = 0.0,
-            optimizer = HiGHS.Optimizer,
-        ) do sp, t
-            @variable(sp, x >= 0, SDDP.State, initial_value = 1.0)
-            @variable(sp, 0 <= ub <= 4, SDDP.HereAndNow)
-            @variable(sp, 0 <= ua <= 10)
-            @constraint(sp, demand, ub + ua >= 0)
-            @constraint(sp, x.out == x.in)
-            SDDP.parameterize(sp, Ω) do ω
-                set_normalized_coefficient(demand, ua, ω.a)
-                set_normalized_rhs(demand, ω.d)
-                return
-            end
-            @stageobjective(sp, ub + 3 * ua)
-        end
+        model = _demand_model(Ω)
         node = model[1]
         demand = node.subproblem[:demand]
         # `demand` is a recourse row of every copy.
@@ -172,6 +192,84 @@ function test_zero_recourse_coefficient()
     return
 end
 
+function test_noise_terms_change_affine_rows()
+    Ω = [(a = 1.0, d = 1.0), (a = 1.0, d = 2.0)]
+    other = [(a = 0.0, d = 3.0), (a = 2.0, d = 1.0)]
+    model = _demand_model(Ω)
+    # The rows of each copy are changed in place: the coefficient of ua drops
+    # to 0 in copy 1, and both right-hand sides change.
+    @test _joint_objective(model; noise_terms = other) ≈
+          _joint_objective(_demand_model(other))
+    # The trained noise terms are restored.
+    @test _joint_objective(model) ≈ _joint_objective(_demand_model(Ω))
+    return
+end
+
+"One-stage DHD model that pays t ≥ |ub - w| through a second-order cone."
+function _cone_model(Ω)
+    return SDDP.LinearPolicyGraph(;
+        stages = 1,
+        lower_bound = 0.0,
+        optimizer = Clarabel.Optimizer,
+    ) do sp, t
+        @variable(sp, x >= 0, SDDP.State, initial_value = 1.0)
+        @variable(sp, 0 <= ub <= 4, SDDP.HereAndNow)
+        @variable(sp, t_abs >= 0)
+        @variable(sp, w)
+        @constraint(sp, [t_abs; ub - w] in SecondOrderCone())
+        @constraint(sp, x.out == x.in)
+        SDDP.parameterize(ω -> fix(w, ω), sp, Ω)
+        @stageobjective(sp, t_abs)
+    end
+end
+
+function test_noise_terms_change_cone_rows()
+    model = _cone_model([1.0, 2.0, 4.0])
+    # ub is the median 2, so the expected |ub - w| is (1 + 0 + 2) / 3 = 1.
+    @test _joint_objective(model) ≈ 1 atol = 1e-6
+    # The cone rows are deleted and added again for the new noise terms.
+    # ub = 0 is the median, so the expected |ub - w| is 6 / 3 = 2.
+    @test _joint_objective(model; noise_terms = [0.0, 0.0, 6.0]) ≈ 2 atol = 1e-6
+    @test _joint_objective(_cone_model([0.0, 0.0, 6.0])) ≈ 2 atol = 1e-6
+    # The trained noise terms are restored.
+    @test _joint_objective(model) ≈ 1 atol = 1e-6
+    return
+end
+
+function test_is_first_stage()
+    model = Model()
+    @variable(model, u)
+    @variable(model, y)
+    first_stage = Dict(u => u)
+    @test SDDP._is_first_stage(1.0, first_stage)
+    @test SDDP._is_first_stage(u, first_stage)
+    @test !SDDP._is_first_stage(y, first_stage)
+    @test SDDP._is_first_stage(2u + 1, first_stage)
+    @test !SDDP._is_first_stage(2u + y, first_stage)
+    @test SDDP._is_first_stage(u^2 + u, first_stage)
+    @test !SDDP._is_first_stage(u * y, first_stage)
+    @test !SDDP._is_first_stage(u^2 + y, first_stage)
+    @test SDDP._is_first_stage([u, 2u + 1], first_stage)
+    @test !SDDP._is_first_stage([u, y], first_stage)
+    # Nonlinear rows count as recourse rows.
+    @test !SDDP._is_first_stage(sin(u), first_stage)
+    return
+end
+
+function test_child_probabilities_sum_error()
+    graph = SDDP.Graph(0, [1, 2], [(0 => 1, 1.0), (1 => 2, 0.9)])
+    @test_throws(
+        ErrorException(
+            "The child probabilities of DHD node 1 sum to 0.9, not 1.",
+        ),
+        SDDP.PolicyGraph(graph; lower_bound = 0.0) do sp, node
+            @variable(sp, x >= 0, SDDP.State, initial_value = 0.0)
+            @variable(sp, u >= 0, SDDP.HereAndNow)
+        end
+    )
+    return
+end
+
 function test_objective_state_error()
     builder = function (sp, t)
         SDDP.add_objective_state(
@@ -186,7 +284,10 @@ function test_objective_state_error()
         @variable(sp, u >= 0, SDDP.HereAndNow)
         @stageobjective(sp, u)
     end
-    @test_throws ErrorException SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0)
+    @test_throws(
+        ErrorException("Objective states are not supported for DHD nodes."),
+        SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0),
+    )
     return
 end
 
@@ -198,7 +299,10 @@ function test_belief_state_error()
         @variable(sp, u >= 0, SDDP.HereAndNow)
         @stageobjective(sp, u)
     end
-    @test_throws ErrorException SDDP.PolicyGraph(builder, graph; lower_bound = 0.0)
+    @test_throws(
+        ErrorException("Belief states are not supported for DHD nodes."),
+        SDDP.PolicyGraph(builder, graph; lower_bound = 0.0),
+    )
     return
 end
 

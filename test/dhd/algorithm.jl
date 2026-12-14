@@ -16,7 +16,7 @@ function runtests()
 end
 
 "Simple hydro with two DHD stages; `sense = :Max` negates the costs."
-function _two_stage_hydro(; sense = :Min)
+function _two_stage_hydro(; sense = :Min, direct_mode = false)
     s = sense == :Min ? 1 : -1
     return SDDP.LinearPolicyGraph(;
         stages = 2,
@@ -24,6 +24,7 @@ function _two_stage_hydro(; sense = :Min)
         lower_bound = sense == :Min ? 0.0 : -Inf,
         upper_bound = sense == :Min ? Inf : 0.0,
         optimizer = HiGHS.Optimizer,
+        direct_mode = direct_mode,
     ) do sp, t
         @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
         @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
@@ -154,7 +155,7 @@ function test_solve_joint_infeasible_error()
     model = _two_stage_hydro()
     # Storage cannot stay non-negative when it starts at -10.
     @test_throws(
-        ErrorException,
+        "Unable to solve the joint subproblem of node 2.",
         SDDP.solve_joint_subproblem(
             model,
             model[2],
@@ -169,7 +170,9 @@ end
 function test_solve_joint_unsupported_duality_handler()
     model = _two_stage_hydro()
     @test_throws(
-        ErrorException,
+        ErrorException(
+            "`SDDP.LagrangianDuality` is not supported for DHD nodes yet.",
+        ),
         SDDP.solve_joint_subproblem(
             model,
             model[2],
@@ -534,7 +537,10 @@ end
 function test_backward_pass_monte_carlo_error()
     model = _two_stage_hydro()
     @test_throws(
-        ErrorException,
+        ErrorException(
+            "`SDDP.MonteCarloSampler` is not supported for DHD nodes. Use " *
+            "`SDDP.CompleteSampler()`.",
+        ),
         _backward_pass(
             model,
             6.0;
@@ -866,14 +872,17 @@ function test_train_multi_cut_children_order_error()
         @stageobjective(sp, u)
     end
     for cut_type in (SDDP.SINGLE_CUT, SDDP.MULTI_CUT)
-        @test_throws ErrorException SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type)
+        @test_throws(
+            "have the same children in different orders.",
+            SDDP.train(model; iteration_limit = 1, print_level = 0, cut_type),
+        )
     end
     return
 end
 
 "Buy u at price 1 at stage 1, sell s back at sell[i] once child i is seen,
-and buy the shortfall to 5 at c[i] at child i."
-function _child_model(; sell = [0.8, 0.8], c = [0.5, 2.0])
+and buy the shortfall to 5 at c[i] at child i. Without `hook`, s sells at sell[1]."
+function _child_model(; sell = [0.8, 0.8], c = [0.5, 2.0], hook = true)
     return SDDP.MarkovianPolicyGraph(;
         transition_matrices = [ones(1, 1), [0.5 0.5]],
         lower_bound = 0.0,
@@ -885,11 +894,15 @@ function _child_model(; sell = [0.8, 0.8], c = [0.5, 2.0])
         if t == 1
             @variable(sp, s >= 0)
             @constraint(sp, x.out == x.in + u - s)
-            # Placeholder; the hook sets the selling price for each child.
-            @stageobjective(sp, u)
-            SDDP.parameterize_child(sp) do child
-                # Replace the stage objective with u - sell[j] * s.
-                @stageobjective(sp, u - sell[child[2]] * s)
+            if hook
+                # Placeholder; the hook sets the selling price for each child.
+                @stageobjective(sp, u)
+                SDDP.parameterize_child(sp) do child
+                    # Replace the stage objective with u - sell[j] * s.
+                    @stageobjective(sp, u - sell[child[2]] * s)
+                end
+            else
+                @stageobjective(sp, u - sell[1] * s)
             end
         else
             @constraint(sp, x.out == x.in + u)
@@ -982,7 +995,80 @@ function test_decision_rule_dhd_child()
         @test ret.outgoing_state[:x] ≈ x_out
     end
     # The hook needs the child.
-    @test_throws ErrorException SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0))
+    @test_throws(
+        ErrorException(
+            "The recourse of node (1, 1) depends on its child, so the child " *
+            "must be given.",
+        ),
+        SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0)),
+    )
+    @test_throws(
+        ErrorException("Node (3, 1) is not a child of node (1, 1)."),
+        SDDP.evaluate(rule; incoming_state = Dict(:x => 0.0), child = (3, 1)),
+    )
+    return
+end
+
+function test_decision_rule_dhd_without_child()
+    model = _child_model(; hook = false)
+    SDDP.train(model; iteration_limit = 3, print_level = 0)
+    rule = SDDP.DecisionRule(model; node = (1, 1))
+    x = Dict(:x => 0.0)
+    # Child 1 buys at 0.5 < 0.8, so selling all 5 units pays.
+    @test SDDP.evaluate(rule; incoming_state = x, child = (2, 1)).outgoing_state[:x] ≈
+          0 atol = 1e-6
+    # Without a child, θ ≥ 0.5 θ_1 + 0.5 θ_2 values a unit at 1.25 > 0.8, so keep it.
+    @test SDDP.evaluate(rule; incoming_state = x).outgoing_state[:x] ≈ 5
+    return
+end
+
+function test_train_hd_parent()
+    # Thermal is chosen after the inflow at stage 1, and before it at stages 2 and 3.
+    function build()
+        return SDDP.LinearPolicyGraph(;
+            stages = 3,
+            lower_bound = 0.0,
+            optimizer = HiGHS.Optimizer,
+        ) do sp, t
+            @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
+            if t == 1
+                @variable(sp, 0 <= u_thermal <= 9)
+            else
+                @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
+            end
+            @variable(sp, u_hydro >= 0)
+            @variable(sp, u_spill >= 0)
+            @variable(sp, u_unmet_demand >= 0)
+            @variable(sp, w_inflow)
+            SDDP.parameterize(ω -> fix(w_inflow, ω), sp, [0.0, 2.0, 4.0])
+            @constraint(sp, u_thermal + u_hydro == 9 - u_unmet_demand)
+            @constraint(
+                sp,
+                x_storage.out == x_storage.in - u_hydro - u_spill + w_inflow
+            )
+            @stageobjective(sp, 50 * u_unmet_demand + 20 * u_thermal)
+        end
+    end
+    model = build()
+    @test !SDDP.is_dhd(model[1]) && SDDP.is_dhd(model[2]) && SDDP.is_dhd(model[3])
+    det = SDDP.deterministic_equivalent(build(), HiGHS.Optimizer)
+    set_silent(det)
+    optimize!(det)
+    SDDP.train(model; iteration_limit = 30, print_level = 0)
+    @test SDDP.calculate_bound(model) ≈ objective_value(det)
+    @test _policy_cost(model, [0.0, 2.0, 4.0], 3) ≈ objective_value(det)
+    return
+end
+
+function test_train_direct_mode()
+    model = _two_stage_hydro(; direct_mode = true)
+    @test mode(model[1].dhd.joint) == DIRECT
+    SDDP.train(model; iteration_limit = 2, print_level = 0)
+    @test SDDP.calculate_bound(model) ≈ 150
+    for sim in SDDP.simulate(model, 10)
+        w = sim[1][:noise_term]
+        @test sum(s[:stage_objective] for s in sim) ≈ 20 * (10 - w)
+    end
     return
 end
 

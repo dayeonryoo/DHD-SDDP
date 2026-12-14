@@ -13,7 +13,7 @@ function JuMP.build_variable(
 )
     if !isempty(kwargs)
         _error(
-            "Unexpected keyword arguments: " * join(keys(kwargs), ". ")
+            "Unexpected keyword arguments: " * join(keys(kwargs), ", ")
         )
     end
     return HereAndNowInfo(info)

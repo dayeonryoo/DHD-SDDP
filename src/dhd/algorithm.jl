@@ -84,7 +84,7 @@ end
 
 "LagrangianDuality, StrengthenedConicDuality, FixedDiscreteDuality, BadnitDuality."
 function _joint_duals(::Node, handler::AbstractDualityHandler)
-    return error("`$(typeof(handler))` is not supported for DHD nodes yet.")
+    return error("`SDDP.$(nameof(typeof(handler)))` is not supported for DHD nodes yet.")
 end
 
 "Solve the joint subproblem of `node` at `state`, with the trained child probabilities
@@ -151,7 +151,7 @@ function _prepare_recourse!(node::Node, child)
     end
     if node.parameterize_child !== nothing && !isempty(node.children)
         if j === nothing
-            error("The recourse of noe $(node.index) depends on its child, so the child must be given.")
+            error("The recourse of node $(node.index) depends on its child, so the child must be given.")
         end
         node.parameterize_child(child)
         # The hook may have changed the stage objective.
@@ -223,7 +223,7 @@ end
 function _check_backward_sampling_scheme(scheme::AbstractBackwardSamplingScheme)
     if !(scheme isa CompleteSampler)
         error(
-            "`$(typeof(scheme))` is not supported for DHD nodes. Use " *
+            "`SDDP.$(nameof(typeof(scheme)))` is not supported for DHD nodes. Use " *
             "`SDDP.CompleteSampler()`.",
         )
     end

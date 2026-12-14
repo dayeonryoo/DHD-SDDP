@@ -56,7 +56,10 @@ end
 
 function test_HereAndNow_unknown_keyword()
     builder(sp, t) = @variable(sp, u, SDDP.HereAndNow; unknown_keyword = 1)
-    @test_throws ErrorException SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0)
+    @test_throws(
+        "Unexpected keyword arguments: unknown_keyword",
+        SDDP.LinearPolicyGraph(builder; stages = 1, lower_bound = 0.0),
+    )
     return
 end
 
