@@ -35,6 +35,8 @@ Supported for DHD nodes:
   more than one child always uses multi-cuts, one cost-to-go per child
 - `SDDP.simulate`, `SDDP.calculate_bound`, `SDDP.DecisionRule` and
   `SDDP.evaluate`
+- `SDDP.simulate_conditional`, which simulates off the Markov grid (DHD nodes
+  only)
 - `SDDP.deterministic_equivalent`, also after a simulation: it unfixes the
   incoming states and restores the here-and-now bounds that solves fix
 - writing, reading and re-adding cuts
@@ -93,6 +95,45 @@ ret = SDDP.solve_joint_subproblem(
 )
 ret.here_and_now
 ```
+
+### Simulating off the Markov grid
+
+`SDDP.simulate_conditional` simulates a DHD policy along paths whose Markov
+states need not be on the grid the policy was trained on. Each path is a vector
+of `(θ, noise)` pairs, one per stage and ending at a leaf, where θ is the
+realized Markov state and `noise` the realized noise of the stage. A
+`SDDP.ConditionalQuadrature` gives, at stage `t` and state θ, the node whose
+joint subproblem is used, the probabilities of its children and its noise
+terms, which keep the probabilities of the trained ones:
+
+```julia
+rule = SDDP.ConditionalQuadrature(;
+    node = (t, θ) -> (t, nearest_node(t, θ)),
+    child_probabilities = (t, θ) -> conditional_weights(t, θ),
+    noise_terms = (t, θ) -> [(R = ω, A = growth(θ)) for ω in Ω],
+)
+paths = [
+    [(θ[s, t], (R = r[s, t], A = growth(θ[s, t]))) for t in 1:T] for s in 1:S
+]
+simulations = SDDP.simulate_conditional(model, rule, paths, [:x, :u])
+```
+
+The first stage solves its joint subproblem at θ. At each later stage, the
+recourse of the previous stage, at its realized noise and with its here-and-now
+controls fixed, is solved together with the joint subproblem at the new θ,
+which gives the outgoing state of the previous stage and the here-and-now
+controls of the new one. The last stage then solves its recourse at its
+realized noise, and `child_probabilities` is never called for it. Each stage
+records `:node_index`, `:markov_state`, `:noise_term`, `:stage_objective`,
+`:bellman_term`, the value of the next stage's joint subproblem (0 at the last
+stage), and the requested variables.
+
+Train with `refine_at_similar_nodes = true`, the default, so that nodes with the
+same children, such as the nodes of a stage of a Markovian graph, share their
+cuts; otherwise `node` also decides whose cuts are used.
+`SDDP.parameterize_child` receives the index of the node that `node` returns,
+not θ. Custom recorders, parallel schemes and duality handlers are not
+supported.
 
 ### Limitations
 

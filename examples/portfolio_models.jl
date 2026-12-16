@@ -421,3 +421,81 @@ function two_period_optimum(
     m, U = one_period_optimum(Ω2, P2; ρ)
     return m  / ρ, U
 end
+
+# The Markov-rate problem discretized with N rate nodes and M return nodes,
+# solved exactly by applying the Bellman recursion with nested Newton solves.
+
+"Minimize a convex function of u on [-U_MAX, U_MAX] by Newton's method with bisection."
+function minimize_1d(f)
+    lo, hi, u = -U_MAX, U_MAX, 0.0
+    for _ in 1:200
+        out = f(u) # (value, slope, curvature, ...) at u.
+        _, slope, curvature = out
+        if slope > 0
+            hi = u
+        else
+            lo = u
+        end
+        u_new = u - slope / curvature
+        if !(lo < u_new < hi)
+            u_new = (lo + hi) / 2 # Bisect when Newton leaves the bracket.
+        end
+        if abs(u_new - u) <= 1e-13 * (1 + abs(u)) || hi - lo <= 1e-13
+            return u, out
+        end
+        u = u_new
+    end
+    return error("Newton's method did not converge.")
+end
+
+"Minimizer and minimum over u of E[exp(-ρ e u)] for the excess returns e with probabilities q."
+function last_stage_optimum(e, q)
+    f(u) = (
+        sum(q .* exp.(-RHO .* e .* u)),
+        -RHO * sum(q .* e .* exp.(-RHO .* e .* u)),
+        RHO^2 * sum(q .* e .* e .* exp.(-RHO .* e .* u))
+    )
+    u, out = minimize_1d(f)
+    return u, first(out)
+end
+
+"Growth factors, transitions, gross returns, probabilities and last-stage constants of the (N, M) model with T stages."
+function discretization(T, N, M; rate...)
+    Y, transitions = tauchen_hussey(T, N; rate...)
+    Ω, q = gbm_returns(M)
+    A = [money_growth.(y) for y in Y]
+    g = [1 + R[1] for R in Ω]
+    c = [last(last_stage_optimum(g .- a, q)) for a in A[T]]
+    return (; A, transitions, g, q, c)
+end
+
+"Expected cost-to-go at stage t and its derivatives in u and x, for growth factor a, weights p over the rate nodes of stage t + 1, wealth x and holding u."
+function expected_cost(d, t, a, p, x, u)
+    f = f_u = f_uu = f_x = f_xx = f_xu = 0.0
+    for k in eachindex(d.g), i in eachindex(p)
+        w, e = d.q[k] * p[i], d.g[k] - a
+        v, v_x, v_xx = bellman(d, t + 1, i, a * x + e * u)
+        f += w * v
+        f_u += w * e * v_x
+        f_uu += w * e * e * v_xx
+        f_x += w * a * v_x
+        f_xx += w * a * a * v_xx
+        f_xu += w * a * e * v_xx
+    end
+    return f, f_u, f_uu, f_x, f_xx, f_xu
+end
+
+"Value, slope and curvature in x of the Bellman function at node (t, j) and wealth x."
+function bellman(d, t, j, x)
+    a = d.A[t][j]
+    if t == length(d.A)
+        v = d.c[j] * exp(-RHO * a * x) / RHO
+        return v, -RHO * a * v, (RHO * a)^2 * v
+    end
+    p = view(d.transitions[t+1], j, :)
+    u_opt, out = minimize_1d(u -> expected_cost(d, t, a, p, x, u))
+    v, _, f_uu, f_x, f_xx, f_xu = out
+    # At a bound, u does not move with x, so the u-term of the curvature drops.
+    at_bound = U_MAX - abs(u_opt) < 1e-9
+    return v, f_x, at_bound ? f_xx : f_xx - f_xu^2 / f_uu
+end
