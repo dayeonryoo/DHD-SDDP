@@ -124,7 +124,7 @@ end
     )
 
 Solve the joint subproblem of `node` at `state`, with the trained child
-probabilities and noise terms unless others are given.
+probabilities and noise terms unless others (a.k.a. overrides) are given.
 """
 function solve_joint_subproblem(
     model::PolicyGraph,
@@ -134,17 +134,7 @@ function solve_joint_subproblem(
     child_probabilities::Union{Nothing,AbstractVector} = nothing,
     noise_terms::Union{Nothing,AbstractVector} = nothing,
 )
-    if node.pre_optimize_hook !== nothing || node.post_optimize_hook !== nothing
-        error("Optimize hooks are not supported for DHD nodes yet.")
-    end
-    _initialize_solver(node; throw_error = false)
-    try
-        if noise_terms !== nothing
-            _reparameterize_recourse_copies!(node, noise_terms)
-        end
-        if child_probabilities !== nothing
-            _set_child_probabilities!(node, child_probabilities)
-        end
+    return _with_joint_overrides(node; child_probabilities, noise_terms) do
         # Fix x.in.
         for (name, value) in state
             JuMP.fix(node.dhd.first_stage[node.states[name].in], value)
@@ -162,6 +152,29 @@ function solve_joint_subproblem(
             objective = JuMP.objective_value(node.dhd.joint),
             duals = _joint_duals(node, duality_handler),
         )
+    end
+end
+
+"Run `f()` on the joint subproblem of `node` with the given child probabilities
+and noise terms, and restore the trained ones afterwards."
+function _with_joint_overrides(
+    f::Function,
+    node::Node;
+    child_probabilities::Union{Nothing,AbstractVector} = nothing,
+    noise_terms::Union{Nothing,AbstractVector} = nothing,
+)
+    if node.pre_optimize_hook !== nothing || node.post_optimize_hook !== nothing
+        error("Optimize hooks are not supported for DHD nodes yet.")
+    end
+    _initialize_solver(node; throw_error = false)
+    try
+        if noise_terms !== nothing
+            _reparameterize_recourse_copies!(node, noise_terms)
+        end
+        if child_probabilities !== nothing
+            _set_child_probabilities!(node, child_probabilities)
+        end
+        return f()
     finally
         if noise_terms !== nothing
             _reparameterize_recourse_copies!(
@@ -265,12 +278,15 @@ function _matching_recourse_copy(node::Node, noise, child)
     return k === nothing ? nothing : node.dhd.recourse_copies[k]
 end
 
-"Read the outgoing state and stage cost of the recourse copy `c` from the joint
-solution, projecting each state onto its bounds as `get_outgoing_state` does."
-function _recourse_copy_result(node::Node, c::RecourseCopy)
+"Return the outgoing state of `node` from the copies `variables` of the template
+variables, projecting each state onto its bounds as `get_outgoing_state` does."
+function _projected_state(
+    node::Node,
+    variables::Dict{JuMP.VariableRef,JuMP.VariableRef},
+)
     state = Dict{Symbol,Float64}()
     for (name, s) in node.states
-        value = JuMP.value(c.variables[s.out])
+        value = JuMP.value(variables[s.out])
         if JuMP.has_upper_bound(s.out)
             value = min(value, JuMP.upper_bound(s.out))
         end
@@ -279,6 +295,13 @@ function _recourse_copy_result(node::Node, c::RecourseCopy)
         end
         state[name] = value
     end
+    return state
+end
+
+"Read the outgoing state and stage cost of the recourse copy `c` from the joint
+solution."
+function _recourse_copy_result(node::Node, c::RecourseCopy)
+    state = _projected_state(node, c.variables)
     stage_objective = _value(c.stage_objective)
     return (
         state = state,
