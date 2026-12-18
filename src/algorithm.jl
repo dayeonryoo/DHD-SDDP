@@ -687,6 +687,17 @@ function backward_pass(
             if length(node.children) == 0
                 continue
             end
+            if _refine_at_realized_child!(
+                cuts,
+                model,
+                options,
+                node,
+                scenario_path,
+                index,
+                outgoing_state,
+            )
+                continue
+            end
             solve_all_children(
                 model,
                 node,

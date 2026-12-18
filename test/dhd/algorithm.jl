@@ -3,6 +3,7 @@ module TestDHDAlgorithm
 using SDDP
 using Test
 import HiGHS
+import Random
 
 function runtests()
     for name in names(@__MODULE__; all = true)
@@ -477,8 +478,8 @@ function test_forward_pass_noise_outside_support()
     return
 end
 
-"Run the backward pass at node 1 with the trial point `x`."
-function _backward_pass(model, x; kwargs...)
+"Run the backward pass along `path` with the trial point `x` at every node."
+function _backward_pass(model, x; path = [(1, 2.0)], kwargs...)
     # `train` sets single cuts; the default of a BellmanFunction is multi-cut.
     for node in values(model.nodes)
         node.bellman_function.cut_type =
@@ -488,8 +489,8 @@ function _backward_pass(model, x; kwargs...)
     return SDDP.backward_pass(
         model,
         options,
-        Tuple{Int,Float64}[(1, 2.0)],
-        [Dict(:x_storage => x)],
+        Tuple{Int,Float64}[path...],
+        [Dict(:x_storage => x) for _ in path],
         NTuple{0,Float64}[],
         Tuple{Int,Dict{Int,Float64}}[],
     )
@@ -539,16 +540,22 @@ function test_backward_pass_one_solve_per_child()
     return
 end
 
-function test_backward_pass_weights_children()
+"Node 1 with children 2 (probability 0.3) and 3 (0.7), where node 1 is HD
+unless `dhd_root`."
+function _three_node_model(; dhd_root::Bool = true)
     graph =
         SDDP.Graph(0, [1, 2, 3], [(0 => 1, 1.0), (1 => 2, 0.3), (1 => 3, 0.7)])
-    model = SDDP.PolicyGraph(
+    return SDDP.PolicyGraph(
         graph;
         lower_bound = 0.0,
         optimizer = HiGHS.Optimizer,
     ) do sp, node
         @variable(sp, 0 <= x_storage <= 8, SDDP.State, initial_value = 6)
-        @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
+        if node == 1 && !dhd_root
+            @variable(sp, 0 <= u_thermal <= 9)
+        else
+            @variable(sp, 0 <= u_thermal <= 9, SDDP.HereAndNow)
+        end
         @variable(sp, u_hydro >= 0)
         @variable(sp, u_spill >= 0)
         @variable(sp, u_unmet_demand >= 0)
@@ -563,6 +570,10 @@ function test_backward_pass_weights_children()
         cost = node === 3 ? 40 : 20
         @stageobjective(sp, 500 * u_unmet_demand + cost * u_thermal)
     end
+end
+
+function test_backward_pass_weights_children()
+    model = _three_node_model()
     _backward_pass(model, 6.0)
     # One cut per child at x = 6: V = 20, λ = -20 (node 2) and V = 40, λ = -40
     # (node 3).
@@ -571,6 +582,61 @@ function test_backward_pass_weights_children()
     @test cut_2.intercept ≈ 140 && cut_2.coefficients[:x_storage] ≈ -20
     @test cut_3.intercept ≈ 280 && cut_3.coefficients[:x_storage] ≈ -40
     @test node.dhd.link_probabilities ≈ [0.3, 0.7]
+    return
+end
+
+function test_realized_child_backward_pass()
+    model = _three_node_model()
+    before = get(model.ext, :total_solves, 0)
+    _backward_pass(
+        model,
+        6.0;
+        path = [(1, 2.0), (3, 2.0)],
+        backward_sampling_scheme = SDDP.RealizedChildSampler(),
+    )
+    # Only node 3, the child on the path, is solved and gets a cut.
+    @test model.ext[:total_solves] == before + 1
+    node = model[1]
+    V_2, V_3 = node.bellman_function.local_thetas
+    @test isempty(V_2.cuts)
+    cut = only(V_3.cuts)
+    @test cut.intercept ≈ 280 && cut.coefficients[:x_storage] ≈ -40
+    # The cut goes to the copies of node 3, one per noise term.
+    @test length(node.dhd.cut_constraints[cut]) == 2
+    @test node.dhd.link_probabilities ≈ [0.3, 0.7]
+    return
+end
+
+function test_realized_child_without_next_node()
+    model = _three_node_model()
+    before = get(model.ext, :total_solves, 0)
+    # The path ends at node 1, so every child is solved.
+    _backward_pass(
+        model,
+        6.0;
+        backward_sampling_scheme = SDDP.RealizedChildSampler(),
+    )
+    @test model.ext[:total_solves] == before + 2
+    node = model[1]
+    cut_2, cut_3 = (only(V.cuts) for V in node.bellman_function.local_thetas)
+    @test cut_2.intercept ≈ 140 && cut_3.intercept ≈ 280
+    return
+end
+
+function test_realized_child_hd_parent()
+    model = _three_node_model(; dhd_root = false)
+    before = get(model.ext, :total_solves, 0)
+    _backward_pass(
+        model,
+        6.0;
+        path = [(1, 2.0), (3, 2.0)],
+        backward_sampling_scheme = SDDP.RealizedChildSampler(),
+    )
+    # An HD parent averages over its children, so it solves both:
+    # θ ≥ 0.3 (140 - 20x) + 0.7 (280 - 40x) = 238 - 34x.
+    @test model.ext[:total_solves] == before + 2
+    cut = only(model[1].bellman_function.global_theta.cuts)
+    @test cut.intercept ≈ 238 && cut.coefficients[:x_storage] ≈ -34
     return
 end
 
@@ -795,6 +861,23 @@ function test_train_multi_cut()
     @test node.dhd.link_probabilities == [0.5, 0.5]
     @test [c.child for c in node.dhd.recourse_copies] == [1, 2]
     @test node.dhd.template_link !== nothing
+    return
+end
+
+function test_train_realized_child_sampler()
+    Random.seed!(1)
+    model = _two_child_model()
+    SDDP.train(
+        model;
+        iteration_limit = 20,
+        print_level = 0,
+        backward_sampling_scheme = SDDP.RealizedChildSampler(),
+    )
+    # Both children were sampled, so both have cuts and the bound is exact.
+    @test SDDP.calculate_bound(model) ≈ 5
+    node = model[(1, 1)]
+    @test all(V -> !isempty(V.cuts), node.bellman_function.local_thetas)
+    @test node.dhd.link_probabilities == [0.5, 0.5]
     return
 end
 

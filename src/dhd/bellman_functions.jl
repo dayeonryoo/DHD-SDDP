@@ -81,6 +81,32 @@ function _add_cut_to_recourse_copies!(V::ConvexApproximation, cut::Cut)
     return
 end
 
+"Add the cut of the child node `child`, which keeps `duals` without copying
+them, to its local cost-to-go at the DHD `node`, and the row θ ≥ ∑ p_j θ_j if it
+is missing."
+function _add_realized_child_cut!(
+    node::Node,
+    child,
+    objective::Float64,
+    duals::Dict{Symbol,Float64},
+    state::Dict{Symbol,Float64},
+)
+    bellman_function = node.bellman_function
+    _add_locals_if_necessary(node, bellman_function, length(node.children))
+    j = _child_position(node, child)
+    _add_cut(
+        bellman_function.local_thetas[j],
+        objective,
+        duals,
+        state,
+        nothing,
+        nothing,
+    )
+    p = [c.probability for c in node.children]
+    _add_multi_cut_link!(node, p, JuMP.AffExpr(0.0), 0.0)
+    return
+end
+
 "Delete the rows of `cut` from each recourse copy of the joint subproblem."
 function _delete_cut_from_recourse_copies!(V::ConvexApproximation, cut::Cut)
     node = get_node(JuMP.owner_model(V.theta))

@@ -519,6 +519,20 @@ function _add_multi_cut(
             _copy_value(node.belief_state),
         )
     end
+    _add_multi_cut_link!(node, risk_adjusted_probability, μᵀy, offset)
+    return
+end
+
+"Add the row θ ≥ ∑ ξ_i θ_i that links the global cost-to-go of `node` to its
+local ones, unless it is already there."
+function _add_multi_cut_link!(
+    node::Node,
+    risk_adjusted_probability::Vector{Float64},
+    μᵀy::JuMP.AffExpr,
+    offset::Float64,
+)
+    N = length(risk_adjusted_probability)
+    bellman_function = node.bellman_function
     model = JuMP.owner_model(bellman_function.global_theta.theta)
     cut_expr = @expression(
         model,

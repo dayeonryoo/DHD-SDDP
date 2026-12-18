@@ -171,6 +171,39 @@ function test_markovian_hydro_cut_sharing()
     return
 end
 
+function test_markovian_hydro_realized_child()
+    Random.seed!(1)
+    model = Hydro.markovian_hydro_dhd()
+    sampler = SDDP.RealizedChildSampler()
+    SDDP.train(
+        model;
+        iteration_limit = 1,
+        print_level = 0,
+        backward_sampling_scheme = sampler,
+    )
+    # One iteration gives each stage one cut, on the realized child, and both
+    # nodes of the stage share it.
+    for t in 1:2
+        V_1, V_2 = (model[(t, m)].bellman_function.local_thetas for m in 1:2)
+        @test sort(length.(getfield.(V_1, :cuts))) == [0, 1]
+        j = findfirst(V -> !isempty(V.cuts), V_1)
+        @test isempty(V_2[3-j].cuts)
+        cut_1, cut_2 = only(V_1[j].cuts), only(V_2[j].cuts)
+        @test cut_1.intercept ≈ cut_2.intercept
+        @test cut_1.coefficients[:x_storage] ≈ cut_2.coefficients[:x_storage]
+    end
+    SDDP.train(
+        model;
+        iteration_limit = 30,
+        print_level = 0,
+        backward_sampling_scheme = sampler,
+        add_to_existing_cuts = true,
+    )
+    @test SDDP.calculate_bound(model) ≈ _markovian_hydro_split_optimum() rtol =
+        1e-6
+    return
+end
+
 function test_portfolio_quadrature()
     # Probabilities sum to one and mean return matches exp(μ Δt) - 1.
     Ω, P = Portfolio.gbm_returns(10)

@@ -403,6 +403,81 @@ function _solve_dhd_child!(
     return
 end
 
+"""
+    RealizedChildSampler()
+
+Backward sampler that, at a DHD node with more than one child, solves only the
+child on the forward path, and otherwise acts as `SDDP.CompleteSampler`.
+"""
+struct RealizedChildSampler <: AbstractBackwardSamplingScheme end
+
+function sample_backward_noise_terms(::RealizedChildSampler, node::Node)
+    return node.noise_terms
+end
+
+"Solve only the child of the DHD `node` on the forward path and add its cut at
+`node` and the nodes with the same children, or return false if the backward
+pass must solve every child."
+function _refine_at_realized_child!(
+    cuts::Dict,
+    model::PolicyGraph{T},
+    options::Options,
+    node::Node{T},
+    scenario_path::Vector,
+    index::Int,
+    outgoing_state::Dict{Symbol,Float64},
+) where {T}
+    if !(options.backward_sampling_scheme isa RealizedChildSampler) ||
+       !_needs_per_child_cuts(node) ||
+       index == length(scenario_path)
+        return false
+    end
+    child = scenario_path[index+1][1]
+    child_node = model[child]
+    items = BackwardPassItems(T, Noise)
+    lock(child_node.lock)
+    try
+        _solve_dhd_child!(
+            items,
+            model,
+            child_node,
+            1.0,
+            outgoing_state,
+            1.0,
+            options.duality_handler,
+        )
+    finally
+        unlock(child_node.lock)
+    end
+    targets = [node.index]
+    if options.refine_at_similar_nodes
+        append!(targets, options.similar_children[node.index])
+    end
+    # The cuts of every target share one copy of the duals.
+    duals = copy(only(items.duals))
+    for target in targets
+        other = model[target]
+        # A node that needs every child keeps only the cuts it has.
+        if !_needs_per_child_cuts(other)
+            continue
+        end
+        lock(other.lock)
+        try
+            _add_realized_child_cut!(
+                other,
+                child,
+                only(items.objectives),
+                duals,
+                outgoing_state,
+            )
+        finally
+            unlock(other.lock)
+        end
+        push!(cuts[target], nothing)
+    end
+    return true
+end
+
 "Add the value of the DHD root child `node` to the lower bound from one joint
 solve, since its noise is inside its joint subproblem."
 function _add_dhd_bound!(
@@ -471,14 +546,14 @@ function _throw_if_dhd_train_options(
         return
     end
     risk_measures = values(to_nodal_form(model, risk_measure))
+    samplers = Union{CompleteSampler,RealizedChildSampler}
     supported = [
         "risk_measure" => all(r -> r isa Expectation, risk_measures),
         "root_node_risk_measure" => root_node_risk_measure isa Expectation,
         "forward_pass" => forward_pass isa DefaultForwardPass,
         "forward_pass_resampling_probability" =>
             forward_pass_resampling_probability === nothing,
-        "backward_sampling_scheme" =>
-            backward_sampling_scheme isa CompleteSampler,
+        "backward_sampling_scheme" => backward_sampling_scheme isa samplers,
         "duality_handler" => duality_handler isa ContinuousConicDuality,
         "parallel_scheme" => parallel_scheme isa Serial,
     ]
