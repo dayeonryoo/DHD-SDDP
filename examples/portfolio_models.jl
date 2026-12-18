@@ -426,9 +426,9 @@ end
 # solved exactly by applying the Bellman recursion with nested Newton solves.
 
 "Minimize a convex function of u on [-U_MAX, U_MAX] by Newton's method with bisection."
-function minimize_1d(f)
+function minimize_1d(f; iteration_limit = 200)
     lo, hi, u = -U_MAX, U_MAX, 0.0
-    for _ in 1:200
+    for _ in 1:iteration_limit
         out = f(u) # (value, slope, curvature, ...) at u.
         _, slope, curvature = out
         if slope > 0
@@ -449,13 +449,13 @@ function minimize_1d(f)
 end
 
 "Minimizer and minimum over u of E[exp(-ρ e u)] for the excess returns e with probabilities q."
-function last_stage_optimum(e, q)
+function last_stage_optimum(e, q; iteration_limit = 200)
     f(u) = (
         sum(q .* exp.(-RHO .* e .* u)),
         -RHO * sum(q .* e .* exp.(-RHO .* e .* u)),
         RHO^2 * sum(q .* e .* e .* exp.(-RHO .* e .* u))
     )
-    u, out = minimize_1d(f)
+    u, out = minimize_1d(f; iteration_limit)
     return u, first(out)
 end
 

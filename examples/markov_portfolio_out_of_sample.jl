@@ -3,7 +3,7 @@
 # model, and on the same paths, we compare the conditional-quadrature policy
 # and the nearest-node policy. Both are measured against a near-optimal policy
 # that applies conditional quadrature to the exact Bellman functions of a fine
-# discretization.
+# discretization. POLICIES chooses which policies are simulated.
 
 import MosekTools
 import Printf
@@ -15,7 +15,7 @@ module Portfolio
 include(joinpath(@__DIR__, "portfolio_models.jl"))
 end
 
-const T, N, M = 3, 5, 5
+const T, N, M = 5, 5, 5
 "Number of out-of-sample paths on which every policy is simulated."
 const SIMULATE_PATHS = 10_000
 const ITERATION_LIMIT = 1000
@@ -27,6 +27,18 @@ const U_MAX = Portfolio.U_MAX
 const VOLATILE_RATE = (σ = 0.5, a = 0.95)
 "Wealth grid on which the trained Bellman functions are tabulated."
 const XGRID = range(-3.0, 3.0; length = 601)
+"Every policy that report can simulate."
+const ALL_POLICIES = [
+    "near-optimal",
+    "nearest node (tables)",
+    "nearest node (SDDP.simulate)",
+    "conditional (lookahead)",
+]
+"Policies to simulate, reported in this order with losses compared to the first; comment out any to skip it."
+const POLICIES = [
+    "conditional (lookahead)",
+    "nearest node (SDDP.simulate)",
+]
 
 "Train the DHD model on the rate discretization `rates`, passing `kwargs` to SDDP.train."
 function train_dhd(rates; seed = 1, kwargs...)
@@ -46,7 +58,7 @@ function train_dhd(rates; seed = 1, kwargs...)
     SDDP.train(
         model;
         iteration_limit = ITERATION_LIMIT,
-        print_level = 0,
+        print_level = 1,
         log_file = joinpath(@__DIR__, "markov_portfolio_out_of_sample.log"),
         kwargs...,
     )
@@ -178,6 +190,18 @@ function nearest_node_holding(tables, returns, rates, t, y, x)
     return table_holding(tables, returns, t, Portfolio.money_growth(Y[t][j]), p, x)
 end
 
+"Final wealth, holdings and seconds of the nearest-node policy on tables of the trained Bellman functions, including the time to tabulate them."
+function tables_wealth(model, rates, returns, y, g)
+    Y, _ = rates
+    t_tables = @elapsed tables = bellman_tables(model, Y)
+    # Check that the tables reproduce the trained Bellman functions between grid points.
+    Printf.@printf("  tables vs joint solves between grid points: %.1e\n", interpolation_error(model, tables))
+    X, U, seconds = timed_policy_wealth(y, g) do t, y_t, x
+        return nearest_node_holding(tables, returns, rates, t, y_t, x)
+    end
+    return X, U, t_tables + seconds
+end
+
 "Final wealth, holdings and seconds of the conditional-quadrature policy by a one-step lookahead on the cost-to-go of each child, simulated with SDDP.simulate_conditional and timed after one path compiles it."
 function lookahead_wealth(model, rates, returns, y, g; rate...)
     Y, _ = rates
@@ -223,7 +247,7 @@ function near_optimal_holding(d, t, y, x; rate...)
     a = Portfolio.money_growth(y)
     if t == T
         # The last stage is a one-period problem at the realized growth factor.
-        return first(Portfolio.last_stage_optimum(d.g .- a, d.q))
+        return first(Portfolio.last_stage_optimum(d.g .- a, d.q; iteration_limit = 1000))
     end
     p = Portfolio.conditional_weights(y, t, length(d.A[t+1]); rate...)
     u, _ = Portfolio.minimize_1d(u -> Portfolio.expected_cost(d, t, a, p, x, u))
@@ -256,6 +280,9 @@ function interpolation_error(model, tables)
     return err
 end
 
+"Exponential loss of the final wealths X."
+loss(X) = exp.(-ρ .* X) ./ ρ
+
 "Mean ± two standard errors of x."
 mean_and_error(x) = (mean(x), 2 * std(x) / sqrt(length(x)))
 
@@ -272,78 +299,90 @@ function print_losses(losses)
     return
 end
 
-"Train, simulate the policies on the same paths and print the comparison for the rate parameters `rate`."
-function report(name; rate...)
+"Train if a policy needs it, simulate `policies` on the same paths and print the comparison for the rate parameters `rate`."
+function report(name; policies = POLICIES, rate...)
+    unknown = setdiff(policies, ALL_POLICIES)
+    if isempty(policies) || !isempty(unknown)
+        throw(ArgumentError("choose one or more policies from $ALL_POLICIES, not $policies"))
+    end
     println("\n== $name, T = $T, N = $N, M = $M ==")
     rates = Portfolio.tauchen_hussey(T, N; rate...)
     Y, transitions = rates
     returns = Portfolio.gbm_returns(M)
-    t_train = @elapsed model = train_dhd(rates)
-    Printf.@printf(
-        "  lower bound after %d iterations: %.8f\n",
-        ITERATION_LIMIT,
-        SDDP.calculate_bound(model),
-    )
-    t_tables = @elapsed tables = bellman_tables(model, Y)
+    # Every policy but near-optimal reads the trained model.
+    needs_model = any(!=("near-optimal"), policies)
+    if needs_model
+        t_train = @elapsed model = train_dhd(rates)
+        Printf.@printf(
+            "  lower bound after %d iterations: %.8f\n",
+            ITERATION_LIMIT,
+            SDDP.calculate_bound(model),
+        )
+    end
     # Check that the weights reproduce the transition rows at the nodes.
     weight_error = maximum(
         maximum(abs.(Portfolio.conditional_weights(Y[t][j], t, N; rate...) .- transitions[t+1][j, :]))
         for t in 1:T-1 for j in eachindex(Y[t])
     )
     Printf.@printf("  weights at the nodes vs transition rows: %.1e\n", weight_error)
-    # Check that the tables reproduce the trained Bellman functions between grid points.
-    Printf.@printf("  tables vs joint solves between grid points: %.1e\n", interpolation_error(model, tables))
     y, g = sample_paths(; rate...)
-    t_discretization = @elapsed d = Portfolio.discretization(T, N_REF, M_REF; rate...)
-    X_optimal, U_optimal, s_optimal = near_optimal_wealth(d, y, g; rate...)
-    # Check that the near-optimal holdings barely move on a coarser discretization.
-    d_coarse = Portfolio.discretization(T, 15, 15; rate...)
-    _, U_coarse, _ = near_optimal_wealth(d_coarse, y, g; rate...)
-    Printf.@printf(
-        "  near-optimal holdings vs N = M = 15: %.1e\n",
-        maximum(abs.(U_coarse .- U_optimal)),
-    )
-    X_nearest, U_nearest, s_nearest = timed_policy_wealth(y, g) do t, y_t, x
-        return nearest_node_holding(tables, returns, rates, t, y_t, x)
+    # Final wealth, holdings (nothing if not recorded) and seconds of each policy, by name.
+    results = Dict{String,Any}()
+    if "near-optimal" in policies
+        t_discretization = @elapsed d = Portfolio.discretization(T, N_REF, M_REF; rate...)
+        X, U, seconds = near_optimal_wealth(d, y, g; rate...)
+        results["near-optimal"] = (; X, U, seconds = t_discretization + seconds)
+        # Check that the near-optimal holdings barely move on a coarser discretization.
+        d_coarse = Portfolio.discretization(T, 15, 15; rate...)
+        _, U_coarse, _ = near_optimal_wealth(d_coarse, y, g; rate...)
+        Printf.@printf(
+            "  near-optimal holdings vs N = M = 15: %.1e\n",
+            maximum(abs.(U_coarse .- U)),
+        )
+        # Check that the near-optimal policy realizes its value.
+        Printf.@printf(
+            "  near-optimal value %.6f, its mean loss %.6f ± %.6f\n",
+            first(Portfolio.bellman(d, 1, 1, Portfolio.WEALTH_0)),
+            mean_and_error(loss(X))...,
+        )
     end
-    X_lookahead, U_lookahead, s_lookahead = lookahead_wealth(model, rates, returns, y, g; rate...)
-    X_simulate, s_simulate = nearest_node_wealth(model, Y, y, g)
+    if "nearest node (tables)" in policies
+        X, U, seconds = tables_wealth(model, rates, returns, y, g)
+        results["nearest node (tables)"] = (; X, U, seconds)
+    end
+    if "nearest node (SDDP.simulate)" in policies
+        X, seconds = nearest_node_wealth(model, Y, y, g)
+        results["nearest node (SDDP.simulate)"] = (; X, U = nothing, seconds)
+    end
+    if "conditional (lookahead)" in policies
+        X, U, seconds = lookahead_wealth(model, rates, returns, y, g; rate...)
+        results["conditional (lookahead)"] = (; X, U, seconds)
+    end
     # Compare the holdings of each policy with the near-optimal ones on the same paths.
-    println("  mean |holding - near-optimal| at stages 1..T:")
-    for (policy, U) in ["nearest node (tables)" => U_nearest, "conditional (lookahead)" => U_lookahead]
-        Printf.@printf("    %-29s", policy)
-        for t in 1:T
-            Printf.@printf(" %.4f", mean(abs.(U[:, t] .- U_optimal[:, t])))
+    compared = filter(p -> p != "near-optimal" && results[p].U !== nothing, policies)
+    if "near-optimal" in policies && !isempty(compared)
+        U_optimal = results["near-optimal"].U
+        println("  mean |holding - near-optimal| at stages 1..T:")
+        for policy in compared
+            Printf.@printf("    %-29s", policy)
+            for t in 1:T
+                Printf.@printf(" %.4f", mean(abs.(results[policy].U[:, t] .- U_optimal[:, t])))
+            end
+            println()
         end
-        println()
     end
-    Printf.@printf("  training time (s): %.1f, for every policy but near-optimal\n", t_train)
+    if needs_model
+        Printf.@printf("  training time (s): %.1f, for every policy but near-optimal\n", t_train)
+    end
     # Simulation times include the setup of each policy, such as its tables, but not training.
     println("  simulation time (s) of $SIMULATE_PATHS paths:")
-    for (policy, seconds) in [
-        "near-optimal" => t_discretization + s_optimal,
-        "nearest node (tables)" => t_tables + s_nearest,
-        "nearest node (SDDP.simulate)" => s_simulate,
-        "conditional (lookahead)" => s_lookahead,
-    ]
-        Printf.@printf("    %-29s %.2f\n", policy, seconds)
+    for policy in policies
+        Printf.@printf("    %-29s %.2f\n", policy, results[policy].seconds)
     end
-    loss(X) = exp.(-ρ .* X) ./ ρ
-    # Check that the near-optimal policy realizes its value.
-    Printf.@printf(
-        "  near-optimal value %.6f, its mean loss %.6f ± %.6f\n",
-        first(Portfolio.bellman(d, 1, 1, Portfolio.WEALTH_0)),
-        mean_and_error(loss(X_optimal))...,
-    )
     println("  $SIMULATE_PATHS paths:")
-    print_losses([
-        "near-optimal" => loss(X_optimal),
-        "nearest node (tables)" => loss(X_nearest),
-        "nearest node (SDDP.simulate)" => loss(X_simulate),
-        "conditional (lookahead)" => loss(X_lookahead),
-    ])
+    print_losses([policy => loss(results[policy].X) for policy in policies])
     return
 end
 
-report("default rate")
+# report("default rate")
 report("volatile rate $VOLATILE_RATE"; VOLATILE_RATE...)
